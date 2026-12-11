@@ -147,6 +147,11 @@ def markdown(summary: dict) -> str:
     ]
     for name, rr in [("hybrid (BM25 + dense, RRF)", r)] + list(summary.get("retrieval_ablation", {}).items()):
         lines.append(f"| {pct(rr['hit@1'])} | {pct(rr[f'hit@{k}'])} | {rr['mrr']:.3f} | {name} |")
+    if "best_dense_unanswerable_max" in r:
+        lines += ["", f"Best dense similarity: answerable min {r['best_dense_answerable_min']}, "
+                  f"median {r['best_dense_answerable_median']}; unanswerable median "
+                  f"{r['best_dense_unanswerable_median']}, max {r['best_dense_unanswerable_max']} "
+                  "(use this to choose RAG_MIN_SIMILARITY)."]
     for pv, g in summary.get("generation", {}).items():
         lines += [
             "", f"### Generation: prompt {pv}, {summary['model']} (judge: {summary['judge_model']})", "",

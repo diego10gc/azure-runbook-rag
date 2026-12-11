@@ -67,19 +67,24 @@ python -m evals.run_eval --prompts v1 v2         # compare prompt versions
 
 ### Results
 
-Retrieval, measured 2026-12-11 with the offline `hashing` embedder (the dense retriever used in tests):
+Retrieval on the 34 answerable questions, top-5, from the first CI run on 2026-12-11
+([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/48792455380)):
 
-| hit@1 | hit@5 | MRR | retriever |
-|---|---|---|---|
-| 91.2% | 100.0% | 0.944 | hybrid (BM25 + dense, RRF) |
-| 94.1% | 100.0% | 0.971 | BM25 only |
-| 79.4% | 94.1% | 0.841 | dense only (hashing) |
+| Embedder | hit@1 | hit@5 | MRR | retriever |
+|---|---|---|---|---|
+| bge-small-en-v1.5 | **97.1%** | **100.0%** | **0.985** | hybrid (BM25 + dense, RRF) |
+| bge-small-en-v1.5 | 97.1% | 100.0% | 0.976 | dense only |
+| - | 94.1% | 100.0% | 0.971 | BM25 only |
+| hashing (offline test embedder) | 91.2% | 100.0% | 0.944 | hybrid |
+| hashing (offline test embedder) | 79.4% | 94.1% | 0.841 | dense only |
 
-With this weak dense model, fusion slightly *hurts* compared with BM25 alone, which is exactly
-the kind of thing the ablation is there to catch. Retrieval numbers with the real
-`bge-small` embeddings are produced by every CI run (see the job summary of the
-`retrieval-eval` job). Generation metrics (groundedness, abstention, task success)
-will be added here after the first full run with an API key.
+With a real embedding model, hybrid retrieval beats either retriever alone. With the weak
+hashing embedder, fusion is slightly *worse* than BM25 alone, which is exactly what the
+ablation is there to catch. On a 21-document corpus these numbers are near the ceiling; the
+retrieval questions get interesting once the corpus grows.
+
+Generation metrics (task success, groundedness, hallucination rate, abstention) are
+**pending the first full run with an API key** and will be added here; they are not estimated.
 
 ## Run it
 
