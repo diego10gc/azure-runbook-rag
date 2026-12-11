@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_eval:
+        description: "Run the full LLM eval (needs the ANTHROPIC_API_KEY secret; costs money)"
+        type: boolean
+        default: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest -q
+
+  retrieval-eval:
+    # Free: builds the real index (local bge-small embeddings) and scores retrieval only.
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - run: python -m runbook_rag.ingest corpus --out index
+      - run: python -m evals.run_eval --retrieval-only | tee eval.txt
+      - run: sed -n '/^### /,$p' eval.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: retrieval-eval, path: evals/results/ }
+
+  full-eval:
+    if: github.event_name == 'workflow_dispatch' && inputs.full_eval
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - run: python -m runbook_rag.ingest corpus --out index
+      - run: python -m evals.run_eval --prompts v1 v2 | tee eval.txt
+      - run: sed -n '/^### /,$p' eval.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: full-eval, path: evals/results/ }

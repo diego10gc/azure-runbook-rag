@@ -1,0 +1,36 @@
+[project]
+name = "azure-runbook-rag"
+version = "0.1.0"
+description = "Grounded RAG over Azure DevOps / Azure runbooks: FastAPI service with citations, abstention and an evaluation harness"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "anthropic>=2.19",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pydantic>=2.7",
+  "numpy>=1.26",
+  "rank-bm25>=0.2.2",
+  "fastembed>=0.4",
+  "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501", "B008"]  # long prompt strings; FastAPI Depends() idiom

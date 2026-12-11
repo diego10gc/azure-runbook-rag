@@ -1,0 +1,35 @@
+"""Settings from environment variables (see .env.example)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:  # optional
+    pass
+
+
+def _env(name: str, default: str) -> str:
+    return os.getenv(name, default)
+
+
+@dataclass(frozen=True)
+class Settings:
+    model: str = field(default_factory=lambda: _env("RAG_MODEL", "claude-opus-5-5"))
+    # Opus 5.5 defaults to "medium"; set it explicitly so eval runs are comparable.
+    effort: str = field(default_factory=lambda: _env("RAG_EFFORT", "low"))
+    judge_model: str = field(default_factory=lambda: _env("RAG_JUDGE_MODEL", "claude-sonnet-5-5"))
+    embedder: str = field(default_factory=lambda: _env("RAG_EMBEDDER", "fastembed"))
+    index_dir: str = field(default_factory=lambda: _env("RAG_INDEX_DIR", "index"))
+    top_k: int = field(default_factory=lambda: int(_env("RAG_TOP_K", "5")))
+    # Below this best dense similarity we answer "unknown" without calling the LLM.
+    # 0 disables the gate. Tune it with evals/run_eval.py --retrieval-only.
+    min_similarity: float = field(default_factory=lambda: float(_env("RAG_MIN_SIMILARITY", "0")))
+    prompt_version: str = field(default_factory=lambda: _env("RAG_PROMPT_VERSION", "v2"))
+
+
+def get_settings() -> Settings:
+    return Settings()
