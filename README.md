@@ -102,20 +102,25 @@ hashing embedder, fusion is slightly *worse* than BM25 alone, which is exactly w
 ablation is there to catch. On a 21-document corpus these numbers are near the ceiling; the
 retrieval questions get interesting once the corpus grows.
 
-Harder set, test split (15 answerable questions), measured 2026-12-12 with the offline
-hashing embedder (`RAG_EMBEDDER=hashing`; the sandbox that built this could not download
-bge-small). CI runs the same command with bge-small on every PR.
+Harder set, test split (15 answerable questions), measured 2026-12-12. bge-small rows are from
+CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/48943937404)); hashing rows were run locally with `RAG_EMBEDDER=hashing`.
 
 | Embedder | hit@1 [95% CI] | hit@5 | all@5 | MRR [95% CI] | retriever |
 |---|---|---|---|---|---|
-| hashing | 93.3% [80-100%] | 100.0% | 93.3% | 0.950 [0.85-1.00] | hybrid |
+| bge-small-en-v1.5 | **93.3% [80-100%]** | **93.3%** | **93.3%** | **0.933 [0.80-1.00]** | hybrid (BM25 + dense, RRF) |
+| bge-small-en-v1.5 | 86.7% [67-100%] | 86.7% | 80.0% | 0.867 [0.67-1.00] | dense only |
 | - | 86.7% [67-100%] | 93.3% | 86.7% | 0.889 [0.71-1.00] | BM25 only |
+| hashing | 93.3% [80-100%] | 100.0% | 93.3% | 0.950 [0.85-1.00] | hybrid |
 | hashing | 73.3% [53-93%] | 93.3% | 86.7% | 0.822 [0.66-0.97] | dense only |
 
-What this shows: hit@5 is still high, but `all@5` exposes the multi-runbook gap (3 of 4 multi
-questions get both runbooks into the top 5), paraphrases are the weakest kind at hit@1, and the
-confidence intervals overlap, so on 15 questions none of these retrievers is *proven* better than
-another. The set needs to grow before a reranker result can be claimed.
+What this shows:
+- hit@5 drops below 100% for the first time: with bge-small, one paraphrased question (no shared
+  error string) misses the top 5 entirely. Paraphrase is the weakest kind (hybrid hit@1 85.7%, n=7).
+- On the near-miss questions, the best dense similarity reaches 0.80 (unanswerable max), above the
+  answerable median of 0.72. A similarity threshold alone cannot reject them, which is the case
+  for the calibrated abstention work in the backlog.
+- The confidence intervals overlap, so on 15 questions no retriever is *proven* better than
+  another. The set needs to grow before a reranker gain can be claimed.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
