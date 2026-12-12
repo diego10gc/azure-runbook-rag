@@ -6,6 +6,8 @@
     python -m evals.run_eval
     # compare prompt versions
     python -m evals.run_eval --prompts v1 v2
+    # harder synthetic set (paraphrase, typo, multi-runbook, near miss), test split only
+    python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
 
 Writes evals/results/<timestamp>.json and prints a Markdown summary.
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import statistics
 import time
 from pathlib import Path
@@ -35,6 +38,25 @@ def fact_present(fact: str, text: str) -> bool:
     return any(alt.strip().lower() in t for alt in fact.split("|"))
 
 
+def filter_split(rows: list[dict], split: str) -> list[dict]:
+    """Keep one split ("dev" or "test"); "all" keeps every row, including rows without a split."""
+    return rows if split == "all" else [r for r in rows if r.get("split") == split]
+
+
+def bootstrap_ci(values: list[float], n_boot: int = 2000, seed: int = 0) -> tuple[float, float] | None:
+    """Percentile bootstrap 95% CI for the mean of per-question scores.
+
+    Small eval sets give wide intervals; reporting them stops a 1-question change
+    from being read as an improvement. Seeded so the same run gives the same interval.
+    """
+    if not values:
+        return None
+    rng = random.Random(seed)
+    n = len(values)
+    means = sorted(sum(rng.choice(values) for _ in range(n)) / n for _ in range(n_boot))
+    return round(means[int(0.025 * n_boot)], 4), round(means[int(0.975 * n_boot) - 1], 4)
+
+
 def pct(x: float | None) -> str:
     return "n/a" if x is None else f"{100 * x:.1f}%"
 
@@ -48,18 +70,23 @@ def retrieval_case(index: HybridIndex, row: dict, k: int, mode: str = "hybrid") 
     hits = index.search(row["question"], k=k, mode=mode)
     docs = [h.chunk.doc_id for h in hits]
     rank = next((i + 1 for i, d in enumerate(docs) if d in row["expected_docs"]), None)
-    return {"id": row["id"], "answerable": row["answerable"], "docs": docs, "rank": rank,
-            "best_dense": max((h.dense for h in hits), default=0.0)}
+    return {"id": row["id"], "kind": row.get("kind"), "answerable": row["answerable"], "docs": docs,
+            "expected": row["expected_docs"], "rank": rank, "best_dense": max((h.dense for h in hits), default=0.0)}
 
 
 def score_retrieval(cases: list[dict], k: int) -> dict:
     ans = [c for c in cases if c["answerable"]]
-    out = {
-        "n_answerable": len(ans),
-        "hit@1": _div(sum(c["rank"] == 1 for c in ans), len(ans)),
-        f"hit@{k}": _div(sum(c["rank"] is not None for c in ans), len(ans)),
-        "mrr": _div(sum(1 / c["rank"] for c in ans if c["rank"]), len(ans)),
+    per_q = {
+        "hit@1": [float(c["rank"] == 1) for c in ans],
+        f"hit@{k}": [float(c["rank"] is not None) for c in ans],
+        "mrr": [1 / c["rank"] if c["rank"] else 0.0 for c in ans],
     }
+    out: dict = {"n_answerable": len(ans)} | {m: _div(sum(v), len(v)) for m, v in per_q.items()}
+    if all("expected" in c for c in ans):
+        # Every expected runbook in the top-k. Equals hit@k for single-runbook questions;
+        # stricter for multi-runbook ones, where one source is only half the answer.
+        out[f"all@{k}"] = _div(sum(set(c["expected"]) <= set(c["docs"]) for c in ans), len(ans))
+    out["ci95"] = {m: bootstrap_ci(v) for m, v in per_q.items()}
     # How well does the best dense similarity separate answerable from unanswerable questions?
     a = sorted(c["best_dense"] for c in cases if c["answerable"])
     u = sorted(c["best_dense"] for c in cases if not c["answerable"])
@@ -69,6 +96,12 @@ def score_retrieval(cases: list[dict], k: int) -> dict:
         out["best_dense_unanswerable_max"] = round(u[-1], 4)
         out["best_dense_unanswerable_median"] = round(statistics.median(u), 4)
     return out
+
+
+def score_retrieval_by_kind(cases: list[dict], k: int) -> dict:
+    """Retrieval scores per question kind (answerable kinds only)."""
+    kinds = sorted({c["kind"] for c in cases if c["answerable"] and c.get("kind")})
+    return {kind: score_retrieval([c for c in cases if c.get("kind") == kind], k) for kind in kinds}
 
 
 # --------------------------------------------------------------- generation
@@ -141,12 +174,28 @@ def cost(model: str, in_tok: int, out_tok: int) -> float | None:
 def markdown(summary: dict) -> str:
     r = summary["retrieval"]
     k = summary["top_k"]
+    split = summary.get("split", "all")
     lines = [
-        f"### Retrieval ({summary['embedder']}, top-{k}, {r['n_answerable']} answerable questions)",
-        "", f"| hit@1 | hit@{k} | MRR | retriever |", "|---|---|---|---|",
+        f"### Retrieval ({summary['embedder']}, top-{k}, {r['n_answerable']} answerable questions, split {split})",
+        "", f"| hit@1 [95% CI] | hit@{k} | all@{k} | MRR [95% CI] | retriever |", "|---|---|---|---|---|",
     ]
+
+    def ci(rr: dict, m: str) -> str:
+        c = rr.get("ci95", {}).get(m)
+        if not c:
+            return ""
+        return f" [{c[0]:.2f}-{c[1]:.2f}]" if m == "mrr" else f" [{100 * c[0]:.0f}-{100 * c[1]:.0f}%]"
+
     for name, rr in [("hybrid (BM25 + dense, RRF)", r)] + list(summary.get("retrieval_ablation", {}).items()):
-        lines.append(f"| {pct(rr['hit@1'])} | {pct(rr[f'hit@{k}'])} | {rr['mrr']:.3f} | {name} |")
+        lines.append(f"| {pct(rr['hit@1'])}{ci(rr, 'hit@1')} | {pct(rr[f'hit@{k}'])} | {pct(rr.get(f'all@{k}'))} "
+                     f"| {rr['mrr']:.3f}{ci(rr, 'mrr')} | {name} |")
+    by_kind = summary.get("retrieval_by_kind") or {}
+    if by_kind:
+        lines += ["", "Hybrid, by question kind:", "", f"| kind | n | hit@1 | hit@{k} | all@{k} | MRR |",
+                  "|---|---|---|---|---|---|"]
+        for kind, kr in by_kind.items():
+            lines.append(f"| {kind} | {kr['n_answerable']} | {pct(kr['hit@1'])} | {pct(kr[f'hit@{k}'])} "
+                         f"| {pct(kr.get(f'all@{k}'))} | {kr['mrr']:.3f} |")
     if "best_dense_unanswerable_max" in r:
         lines += ["", f"Best dense similarity: answerable min {r['best_dense_answerable_min']}, "
                   f"median {r['best_dense_answerable_median']}; unanswerable median "
@@ -179,16 +228,19 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--retrieval-only", action="store_true")
     p.add_argument("--no-judge", action="store_true")
     p.add_argument("--prompts", nargs="+", default=[s.prompt_version])
+    p.add_argument("--split", choices=["all", "dev", "test"], default="all",
+                   help="tune on dev, report on test (datasets without a split field only support 'all')")
     p.add_argument("--limit", type=int)
     a = p.parse_args(argv)
 
-    rows = load_dataset(Path(a.dataset))[: a.limit]
+    rows = filter_split(load_dataset(Path(a.dataset)), a.split)[: a.limit]
     index = HybridIndex.load(a.index)
     rcases = [retrieval_case(index, r, a.top_k) for r in rows]
     summary: dict = {
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": a.dataset, "n": len(rows),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": a.dataset, "split": a.split, "n": len(rows),
         "embedder": index.embedder.name, "top_k": a.top_k, "model": s.model, "judge_model": s.judge_model,
         "retrieval": score_retrieval(rcases, a.top_k), "retrieval_cases": rcases,
+        "retrieval_by_kind": score_retrieval_by_kind(rcases, a.top_k),
         # Ablation: same questions, one retriever at a time.
         "retrieval_ablation": {
             m: score_retrieval([retrieval_case(index, r, a.top_k, m) for r in rows], a.top_k) for m in ("bm25", "dense")
@@ -215,7 +267,8 @@ def main(argv: list[str] | None = None) -> dict:
             summary["generation"][pv] = g
             summary["generation_cases"][pv] = cases
 
-    out = HERE / "results" / f"{summary['timestamp'].replace(':', '')}.json"
+    # Dataset and split in the name, so back-to-back runs in the same second do not overwrite each other.
+    out = HERE / "results" / f"{summary['timestamp'].replace(':', '')}-{Path(a.dataset).stem}-{a.split}.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(summary, indent=1))
     print()

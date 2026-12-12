@@ -59,10 +59,29 @@ talks about parallel jobs but not prices.
 | False abstention | Answerable questions answered "unknown" |
 | Latency p50/p95, tokens, cost | From API usage |
 
+### Harder set: `evals/dataset_hard.jsonl`
+
+The original set is near the ceiling (hit@5 100%), so it cannot show whether a retrieval change
+helps. `dataset_hard.jsonl` adds 40 **synthetic** questions written for this demo (marked
+`"synthetic": true`), in four kinds:
+
+| kind | n | what it tests |
+|---|---|---|
+| paraphrase | 14 | the symptom in plain words, without the error string or the runbook's vocabulary |
+| typo | 8 | misspellings and shorthand ("terrafrom ... state lok") |
+| multi | 8 | needs two runbooks; `all@k` checks that both are in the top-k |
+| near_miss | 10 | unanswerable, but close to the corpus (ECR instead of ACR, S3 backend instead of azurerm) |
+
+Each kind is split evenly into a fixed `dev` half (for tuning thresholds, rerankers and prompts)
+and a `test` half (for reporting only). Results print 95% bootstrap confidence intervals
+(2,000 resamples, seeded), because with 15 answerable test questions one question moves hit@1 by
+6.7 points.
+
 ```bash
 python -m evals.run_eval --retrieval-only        # free, no API key
 python -m evals.run_eval                         # full run with the judge
 python -m evals.run_eval --prompts v1 v2         # compare prompt versions
+python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
 ```
 
 ### Results
@@ -82,6 +101,21 @@ With a real embedding model, hybrid retrieval beats either retriever alone. With
 hashing embedder, fusion is slightly *worse* than BM25 alone, which is exactly what the
 ablation is there to catch. On a 21-document corpus these numbers are near the ceiling; the
 retrieval questions get interesting once the corpus grows.
+
+Harder set, test split (15 answerable questions), measured 2026-12-12 with the offline
+hashing embedder (`RAG_EMBEDDER=hashing`; the sandbox that built this could not download
+bge-small). CI runs the same command with bge-small on every PR.
+
+| Embedder | hit@1 [95% CI] | hit@5 | all@5 | MRR [95% CI] | retriever |
+|---|---|---|---|---|---|
+| hashing | 93.3% [80-100%] | 100.0% | 93.3% | 0.950 [0.85-1.00] | hybrid |
+| - | 86.7% [67-100%] | 93.3% | 86.7% | 0.889 [0.71-1.00] | BM25 only |
+| hashing | 73.3% [53-93%] | 93.3% | 86.7% | 0.822 [0.66-0.97] | dense only |
+
+What this shows: hit@5 is still high, but `all@5` exposes the multi-runbook gap (3 of 4 multi
+questions get both runbooks into the top 5), paraphrases are the weakest kind at hit@1, and the
+confidence intervals overlap, so on 15 questions none of these retrievers is *proven* better than
+another. The set needs to grow before a reranker result can be claimed.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
