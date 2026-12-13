@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .models import RagAnswer
-from .prompts import PROMPTS, USER_TEMPLATE, render_sources
+from .prompts import PROMPTS, render_user
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -40,7 +40,7 @@ class ClaudeGenerator:
             model=self.model,
             max_tokens=4000,
             system=PROMPTS[prompt_version],
-            messages=[{"role": "user", "content": USER_TEMPLATE.format(sources=render_sources(hits), question=question)}],
+            messages=[{"role": "user", "content": render_user(question, hits)}],
             output_format=RagAnswer,
             output_config={"effort": self.effort},
             # If a safety classifier declines, the API retries on a fallback model in the same call.

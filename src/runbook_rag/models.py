@@ -51,6 +51,8 @@ class AskResponse(BaseModel):
     retrieved: list[Retrieved] = []
     abstained_by: Literal["gate", "model", "refusal"] | None = None
     invalid_citations: list[str] = []
+    # Retrieved chunks that matched a prompt-injection pattern (their suspect lines were stripped).
+    flagged_sources: list[str] = []
     prompt_version: str
     model: str
     latency_ms: int
