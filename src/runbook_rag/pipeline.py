@@ -1,9 +1,10 @@
-"""retrieve -> gate -> generate -> validate citations."""
+"""retrieve -> gate -> (flag injections) -> generate -> validate citations."""
 from __future__ import annotations
 
 import time
 
 from .config import Settings
+from .guard import scan
 from .index import HybridIndex
 from .llm import Generator
 from .models import AskResponse, Citation, Claim, Retrieved, Usage
@@ -27,7 +28,10 @@ class RagPipeline:
         with trace.span("retrieve"):
             hits = self.index.search(question, k=top_k or self.settings.top_k)
         retrieved = [Retrieved(chunk_id=h.chunk.id, score=round(h.score, 5), dense=round(h.dense, 4)) for h in hits]
-        base = dict(question=question, retrieved=retrieved, prompt_version=pv, model=self.generator.model)
+        flagged = [h.chunk.id for h in hits if scan(h.chunk.text)]
+        base = dict(
+            question=question, retrieved=retrieved, flagged_sources=flagged, prompt_version=pv, model=self.generator.model
+        )
 
         # Gate: nothing relevant retrieved -> abstain without paying for an LLM call.
         best = max((h.dense for h in hits), default=0.0)

@@ -22,3 +22,17 @@ class FakeGenerator:
             RagAnswer(status="answered", answer=hits[0].chunk.text, claims=[Claim(text="x", sources=src)]),
             input_tokens=100, output_tokens=20,
         )
+
+
+class RecordingGenerator(FakeGenerator):
+    """Renders the real user prompt (as ClaudeGenerator would) and keeps it for assertions."""
+
+    def __init__(self):
+        super().__init__()
+        self.prompts: list[str] = []
+
+    def generate(self, question, hits, prompt_version):
+        from runbook_rag.prompts import render_user
+
+        self.prompts.append(render_user(question, hits))
+        return super().generate(question, hits, prompt_version)

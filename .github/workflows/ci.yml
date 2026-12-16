@@ -34,6 +34,7 @@ jobs:
       - run: python -m runbook_rag.ingest corpus --out index
       - run: python -m evals.run_eval --retrieval-only | tee eval.txt
       - run: sed -n '/^### /,$p' eval.txt >> "$GITHUB_STEP_SUMMARY"
+      - run: python -m evals.injection_eval >> "$GITHUB_STEP_SUMMARY"
       # Harder synthetic set: report the held-out test split (dev is for tuning).
       - run: python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test | tee eval-hard.txt
       - run: sed -n '/^### /,$p' eval-hard.txt >> "$GITHUB_STEP_SUMMARY"
