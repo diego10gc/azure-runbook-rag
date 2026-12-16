@@ -41,6 +41,7 @@ flowchart LR
 | Generation | Claude with **structured output** (`status`, `answer`, `claims[]` each with `sources[]`), versioned prompts | Claim-level citations make grounding checkable |
 | Validation | Source ids the model cites that were not in the context are dropped and reported | Never trust citations blindly |
 | Injection guard | Retrieved text is escaped inside `<source>` tags, lines that look like injected instructions are stripped and their chunk ids returned as `flagged_sources`; prompt `v3` tells the model sources are data | A poisoned runbook should not be able to steer the answer (details below) |
+| Observability | Request id per call, per-stage timings (`retrieve`, `generate`, `validate`), one JSON log line per answer, Prometheus metrics at `/metrics` | Answers "why was this slow / why did it abstain / what did it cost" without reading code |
 
 ## Evaluation
 
@@ -60,10 +61,29 @@ talks about parallel jobs but not prices.
 | False abstention | Answerable questions answered "unknown" |
 | Latency p50/p95, tokens, cost | From API usage |
 
+### Harder set: `evals/dataset_hard.jsonl`
+
+The original set is near the ceiling (hit@5 100%), so it cannot show whether a retrieval change
+helps. `dataset_hard.jsonl` adds 40 **synthetic** questions written for this demo (marked
+`"synthetic": true`), in four kinds:
+
+| kind | n | what it tests |
+|---|---|---|
+| paraphrase | 14 | the symptom in plain words, without the error string or the runbook's vocabulary |
+| typo | 8 | misspellings and shorthand ("terrafrom ... state lok") |
+| multi | 8 | needs two runbooks; `all@k` checks that both are in the top-k |
+| near_miss | 10 | unanswerable, but close to the corpus (ECR instead of ACR, S3 backend instead of azurerm) |
+
+Each kind is split evenly into a fixed `dev` half (for tuning thresholds, rerankers and prompts)
+and a `test` half (for reporting only). Results print 95% bootstrap confidence intervals
+(2,000 resamples, seeded), because with 15 answerable test questions one question moves hit@1 by
+6.7 points.
+
 ```bash
 python -m evals.run_eval --retrieval-only        # free, no API key
 python -m evals.run_eval                         # full run with the judge
 python -m evals.run_eval --prompts v1 v2         # compare prompt versions
+python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
 ```
 
 ### Results
@@ -83,6 +103,26 @@ With a real embedding model, hybrid retrieval beats either retriever alone. With
 hashing embedder, fusion is slightly *worse* than BM25 alone, which is exactly what the
 ablation is there to catch. On a 21-document corpus these numbers are near the ceiling; the
 retrieval questions get interesting once the corpus grows.
+
+Harder set, test split (15 answerable questions), measured 2026-12-12. bge-small rows are from
+CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/48943937404)); hashing rows were run locally with `RAG_EMBEDDER=hashing`.
+
+| Embedder | hit@1 [95% CI] | hit@5 | all@5 | MRR [95% CI] | retriever |
+|---|---|---|---|---|---|
+| bge-small-en-v1.5 | **93.3% [80-100%]** | **93.3%** | **93.3%** | **0.933 [0.80-1.00]** | hybrid (BM25 + dense, RRF) |
+| bge-small-en-v1.5 | 86.7% [67-100%] | 86.7% | 80.0% | 0.867 [0.67-1.00] | dense only |
+| - | 86.7% [67-100%] | 93.3% | 86.7% | 0.889 [0.71-1.00] | BM25 only |
+| hashing | 93.3% [80-100%] | 100.0% | 93.3% | 0.950 [0.85-1.00] | hybrid |
+| hashing | 73.3% [53-93%] | 93.3% | 86.7% | 0.822 [0.66-0.97] | dense only |
+
+What this shows:
+- hit@5 drops below 100% for the first time: with bge-small, one paraphrased question (no shared
+  error string) misses the top 5 entirely. Paraphrase is the weakest kind (hybrid hit@1 85.7%, n=7).
+- On the near-miss questions, the best dense similarity reaches 0.80 (unanswerable max), above the
+  answerable median of 0.72. A similarity threshold alone cannot reject them, which is the case
+  for the calibrated abstention work in the backlog.
+- The confidence intervals overlap, so on 15 questions no retriever is *proven* better than
+  another. The set needs to grow before a reranker gain can be claimed.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
@@ -148,6 +188,19 @@ docker run -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY -p 8000:8000 azure-runbook-ra
 | `POST /ask` | `{"question": "...", "top_k": 5}` returns `status` (`answered` / `unknown`), `answer`, `claims` with source ids, `citations`, `retrieved` chunks with scores, `abstained_by` (`gate` / `model`), `invalid_citations`, `latency_ms`, token `usage` |
 | `POST /search` | Retrieval only, no LLM call |
 | `GET /health` | Index size, embedder, model |
+| `GET /metrics` | Prometheus text format: `rag_ask_total{status,abstained_by}`, `rag_stage_seconds` histogram per stage, `rag_llm_tokens_total{kind}`, `rag_invalid_citations_total`, `rag_ask_errors_total{error}`, `rag_http_requests_total{method,path,code}`, `rag_http_request_seconds` |
+
+Every response carries an `X-Request-ID` header. Send your own (letters, digits, `.`, `_`, `-`, up to 64 chars)
+to correlate with upstream logs; anything else is replaced by a generated id. Each `/ask` writes one JSON log
+line with the request id, status, abstention reason, top chunk ids, cited ids, token counts and `stages_ms`.
+The question text is deliberately not logged, since it can contain user data.
+
+```json
+{"level": "INFO", "msg": "ask", "request_id": "d886cb0c...", "status": "answered", "abstained_by": null,
+ "top_chunks": ["no-hosted-parallelism#0", "..."], "cited": ["no-hosted-parallelism#0"], "invalid_citations": 0,
+ "input_tokens": 100, "output_tokens": 20, "stages_ms": {"retrieve": 0.616, "generate": 0.02, "validate": 0.012}}
+```
+(Sample from a local run with the fake generator; real `generate` times are dominated by the LLM call.)
 
 ## Layout
 
@@ -161,6 +214,7 @@ docker run -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY -p 8000:8000 azure-runbook-ra
 | `src/runbook_rag/guard.py` | Prompt-injection detection and line stripping for retrieved text |
 | `src/runbook_rag/llm.py` | Claude structured-output generator behind a `Generator` protocol |
 | `src/runbook_rag/pipeline.py` | retrieve, gate, generate, validate citations |
+| `src/runbook_rag/observability.py` | Request ids, stage timing, JSON log formatter, Prometheus-format metrics (no extra dependencies) |
 | `src/runbook_rag/api.py` | FastAPI app (OpenAPI docs at `/docs`) |
 | `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval |
 | `tests/` | Unit and API tests with a fake LLM (no network, no cost) |
@@ -178,6 +232,9 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 - The judge is itself an LLM; spot-check its "unsupported" verdicts (the results JSON stores its reasons).
 - The injection guard is pattern-based: it misses paraphrased and obfuscated attacks (see the table above) and its test cases are synthetic.
 - No reranker yet; with a larger corpus, a cross-encoder reranker on the top 20 is the next step.
+- Metrics are kept in process memory: with several uvicorn workers each reports its own counters, and they reset
+  on restart. Stage timings are not exported as OpenTelemetry spans yet; the stage names are chosen to map 1:1
+  when an exporter (e.g. Azure Monitor) is added.
 
 ## License
 

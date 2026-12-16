@@ -8,6 +8,7 @@ from .guard import scan
 from .index import HybridIndex
 from .llm import Generator
 from .models import AskResponse, Citation, Claim, Retrieved, Usage
+from .observability import Trace
 
 NO_CONTEXT = "I don't know: the runbooks I have don't cover this question."
 
@@ -18,10 +19,14 @@ class RagPipeline:
         self.generator = generator
         self.settings = settings
 
-    def ask(self, question: str, top_k: int | None = None, prompt_version: str | None = None) -> AskResponse:
+    def ask(
+        self, question: str, top_k: int | None = None, prompt_version: str | None = None, trace: Trace | None = None
+    ) -> AskResponse:
         t0 = time.perf_counter()
+        trace = trace or Trace()
         pv = prompt_version or self.settings.prompt_version
-        hits = self.index.search(question, k=top_k or self.settings.top_k)
+        with trace.span("retrieve"):
+            hits = self.index.search(question, k=top_k or self.settings.top_k)
         retrieved = [Retrieved(chunk_id=h.chunk.id, score=round(h.score, 5), dense=round(h.dense, 4)) for h in hits]
         flagged = [h.chunk.id for h in hits if scan(h.chunk.text)]
         base = dict(
@@ -36,20 +41,23 @@ class RagPipeline:
                 latency_ms=int((time.perf_counter() - t0) * 1000), **base,
             )
 
-        gen = self.generator.generate(question, hits, pv)
+        with trace.span("generate"):
+            gen = self.generator.generate(question, hits, pv)
         by_id = {h.chunk.id: h.chunk for h in hits}
 
         # Never trust citations blindly: drop ids that were not in the context.
-        invalid: list[str] = []
-        claims: list[Claim] = []
-        for c in gen.answer.claims:
-            ok = [s for s in c.sources if s in by_id]
-            invalid += [s for s in c.sources if s not in by_id]
-            claims.append(Claim(text=c.text, sources=ok))
-        cited = list(dict.fromkeys(s for c in claims for s in c.sources))
-        citations = [
-            Citation(chunk_id=i, doc_id=by_id[i].doc_id, title=by_id[i].title, section=by_id[i].section) for i in cited
-        ]
+        with trace.span("validate"):
+            invalid: list[str] = []
+            claims: list[Claim] = []
+            for c in gen.answer.claims:
+                ok = [s for s in c.sources if s in by_id]
+                invalid += [s for s in c.sources if s not in by_id]
+                claims.append(Claim(text=c.text, sources=ok))
+            cited = list(dict.fromkeys(s for c in claims for s in c.sources))
+            citations = [
+                Citation(chunk_id=i, doc_id=by_id[i].doc_id, title=by_id[i].title, section=by_id[i].section)
+                for i in cited
+            ]
 
         status = gen.answer.status
         abstained = "refusal" if gen.refused else ("model" if status == "unknown" else None)
