@@ -40,6 +40,7 @@ flowchart LR
 | Gate | Optional: if the best similarity is below `RAG_MIN_SIMILARITY`, return `unknown` without calling the LLM | Saves cost and avoids answering from irrelevant context |
 | Generation | Claude with **structured output** (`status`, `answer`, `claims[]` each with `sources[]`), versioned prompts | Claim-level citations make grounding checkable |
 | Validation | Source ids the model cites that were not in the context are dropped and reported | Never trust citations blindly |
+| Observability | Request id per call, per-stage timings (`retrieve`, `generate`, `validate`), one JSON log line per answer, Prometheus metrics at `/metrics` | Answers "why was this slow / why did it abstain / what did it cost" without reading code |
 
 ## Evaluation
 
@@ -152,6 +153,19 @@ docker run -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY -p 8000:8000 azure-runbook-ra
 | `POST /ask` | `{"question": "...", "top_k": 5}` returns `status` (`answered` / `unknown`), `answer`, `claims` with source ids, `citations`, `retrieved` chunks with scores, `abstained_by` (`gate` / `model`), `invalid_citations`, `latency_ms`, token `usage` |
 | `POST /search` | Retrieval only, no LLM call |
 | `GET /health` | Index size, embedder, model |
+| `GET /metrics` | Prometheus text format: `rag_ask_total{status,abstained_by}`, `rag_stage_seconds` histogram per stage, `rag_llm_tokens_total{kind}`, `rag_invalid_citations_total`, `rag_ask_errors_total{error}`, `rag_http_requests_total{method,path,code}`, `rag_http_request_seconds` |
+
+Every response carries an `X-Request-ID` header. Send your own (letters, digits, `.`, `_`, `-`, up to 64 chars)
+to correlate with upstream logs; anything else is replaced by a generated id. Each `/ask` writes one JSON log
+line with the request id, status, abstention reason, top chunk ids, cited ids, token counts and `stages_ms`.
+The question text is deliberately not logged, since it can contain user data.
+
+```json
+{"level": "INFO", "msg": "ask", "request_id": "d886cb0c...", "status": "answered", "abstained_by": null,
+ "top_chunks": ["no-hosted-parallelism#0", "..."], "cited": ["no-hosted-parallelism#0"], "invalid_citations": 0,
+ "input_tokens": 100, "output_tokens": 20, "stages_ms": {"retrieve": 0.616, "generate": 0.02, "validate": 0.012}}
+```
+(Sample from a local run with the fake generator; real `generate` times are dominated by the LLM call.)
 
 ## Layout
 
@@ -164,6 +178,7 @@ docker run -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY -p 8000:8000 azure-runbook-ra
 | `src/runbook_rag/prompts.py` | Versioned system prompts (`v1` baseline, `v2` strict grounding) |
 | `src/runbook_rag/llm.py` | Claude structured-output generator behind a `Generator` protocol |
 | `src/runbook_rag/pipeline.py` | retrieve, gate, generate, validate citations |
+| `src/runbook_rag/observability.py` | Request ids, stage timing, JSON log formatter, Prometheus-format metrics (no extra dependencies) |
 | `src/runbook_rag/api.py` | FastAPI app (OpenAPI docs at `/docs`) |
 | `evals/` | Dataset, LLM judge, eval runner |
 | `tests/` | Unit and API tests with a fake LLM (no network, no cost) |
@@ -180,6 +195,9 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 - Key-fact matching is a substring check, so it can miss correct paraphrases.
 - The judge is itself an LLM; spot-check its "unsupported" verdicts (the results JSON stores its reasons).
 - No reranker yet; with a larger corpus, a cross-encoder reranker on the top 20 is the next step.
+- Metrics are kept in process memory: with several uvicorn workers each reports its own counters, and they reset
+  on restart. Stage timings are not exported as OpenTelemetry spans yet; the stage names are chosen to map 1:1
+  when an exporter (e.g. Azure Monitor) is added.
 
 ## License
 
