@@ -122,18 +122,23 @@ CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/4894393740
 
 Grown hard set, test split (**30** answerable questions), measured 2026-12-17 locally with
 `RAG_EMBEDDER=hashing python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test`
-(bge-small could not be downloaded in the sandbox; its numbers come from this PR's CI run):
+(hashing rows); bge-small rows are from CI
+([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/49995693087)):
 
 | Embedder | hit@1 [95% CI] | hit@5 | all@5 | MRR [95% CI] | retriever |
 |---|---|---|---|---|---|
+| bge-small-en-v1.5 | **86.7% [73-97%]** | **93.3%** | **90.0%** | **0.882 [0.76-0.97]** | hybrid (BM25 + dense, RRF) |
+| bge-small-en-v1.5 | 80.0% [67-93%] | 86.7% | 76.7% | 0.818 [0.68-0.94] | dense only |
 | hashing | 73.3% [57-90%] | 96.7% | 83.3% | 0.815 [0.69-0.92] | hybrid |
 | - | 73.3% [57-87%] | 93.3% | 83.3% | 0.811 [0.69-0.92] | BM25 only |
 | hashing | 66.7% [50-83%] | 93.3% | 86.7% | 0.761 [0.63-0.88] | dense only |
 
-The 15 original test questions still score hit@1 14/15; the 15 new ones score 8/15 (MRR 0.68),
-so the new questions are where retrieval now loses. Paraphrase is the weak kind (hybrid hit@1
-53.3%, n=15) and multi-runbook recall is low (all@5 63.6%, n=11): the first relevant runbook is
-usually found, the second often is not. That is the gap a reranker or query decomposition must close.
+With bge-small, hybrid hit@1 falls from 93.3% (15 questions) to 86.7% (30), and hybrid beats
+both single retrievers on every metric, though the intervals still overlap. Paraphrase is the weak
+kind (bge hybrid hit@1 73.3%, hit@5 86.7%, n=15): two paraphrased questions miss the top 5 entirely.
+With the weak hashing embedder the new questions are much harder (8/15 hit@1 vs 14/15 for the
+original 15) and multi-runbook recall drops (all@5 63.6%, n=11), which a good embedder mostly
+recovers (bge all@5 90.9%). Paraphrase recall is the gap a reranker or query rewriting must close.
 
 What the 40-question version showed (2026-12-12):
 - hit@5 drops below 100% for the first time: with bge-small, one paraphrased question (no shared
