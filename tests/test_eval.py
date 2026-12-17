@@ -90,8 +90,9 @@ def test_filter_split():
 def test_hard_dataset_is_well_formed():
     rows = load_dataset(EVALS / "dataset_hard.jsonl")
     corpus_ids = {p.stem for p in CORPUS.glob("*.md")} - {"README"}
-    assert len(rows) == 40
-    assert len({r["id"] for r in rows}) == 40
+    assert len(rows) == 70
+    assert len({r["id"] for r in rows}) == 70
+    assert len({r["question"] for r in rows}) == 70
     assert all(r["synthetic"] is True for r in rows)
     for r in rows:
         assert r["split"] in {"dev", "test"}
@@ -108,3 +109,19 @@ def test_hard_dataset_is_well_formed():
     # No question in the hard set duplicates one in the original set.
     original = {json.loads(line)["question"] for line in (EVALS / "dataset.jsonl").read_text().splitlines() if line}
     assert not original & {r["question"] for r in rows}
+
+
+def test_hard_dataset_key_facts_are_in_the_expected_runbooks():
+    """Label sanity: each key fact must be findable in at least one expected runbook,
+    otherwise the question is mislabelled (or the fact can never be grounded)."""
+    rows = load_dataset(EVALS / "dataset_hard.jsonl")
+    bad = []
+    for r in rows:
+        text = " ".join((CORPUS / f"{d}.md").read_text() for d in r["expected_docs"])
+        bad += [(r["id"], f) for f in r["key_facts"] if not fact_present(f, text)]
+    assert not bad, bad
+
+
+def test_hard_dataset_test_split_has_30_answerable():
+    rows = filter_split(load_dataset(EVALS / "dataset_hard.jsonl"), "test")
+    assert sum(r["answerable"] for r in rows) == 30
