@@ -121,7 +121,7 @@ What this shows:
   error string) misses the top 5 entirely. Paraphrase is the weakest kind (hybrid hit@1 85.7%, n=7).
 - On the near-miss questions, the best dense similarity reaches 0.80 (unanswerable max), above the
   answerable median of 0.72. A similarity threshold alone cannot reject them, which is the case
-  for the calibrated abstention work (see "Similarity gate calibration" below).
+  for the calibrated abstention work in the backlog.
 - The confidence intervals overlap, so on 15 questions no retriever is *proven* better than
   another. The set needs to grow before a reranker gain can be claimed.
 
