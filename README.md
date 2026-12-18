@@ -84,6 +84,7 @@ python -m evals.run_eval --retrieval-only        # free, no API key
 python -m evals.run_eval                         # full run with the judge
 python -m evals.run_eval --prompts v1 v2         # compare prompt versions
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
+python -m evals.calibrate_gate                   # free: pick RAG_MIN_SIMILARITY on dev, score it on held-out sets
 ```
 
 ### Results
@@ -120,12 +121,43 @@ What this shows:
   error string) misses the top 5 entirely. Paraphrase is the weakest kind (hybrid hit@1 85.7%, n=7).
 - On the near-miss questions, the best dense similarity reaches 0.80 (unanswerable max), above the
   answerable median of 0.72. A similarity threshold alone cannot reject them, which is the case
-  for the calibrated abstention work in the backlog.
+  for the calibrated abstention work (see "Similarity gate calibration" below).
 - The confidence intervals overlap, so on 15 questions no retriever is *proven* better than
   another. The set needs to grow before a reranker gain can be claimed.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
+
+### Similarity gate calibration
+
+The gate refuses without an LLM call when the best dense similarity is below `RAG_MIN_SIMILARITY`.
+`python -m evals.calibrate_gate` (free) picks that threshold from a **false-abstention budget**: on the hard
+set's dev split only, the highest threshold that refuses at most 0%, 10% or 20% of answerable questions. The
+threshold is then frozen and scored on the hard test split and on the original 44 questions, which were not
+used to pick it. ROC AUC says whether *any* threshold could separate the two groups.
+
+bge-small, top-5, CI 2026-12-18 ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/50243918106)).
+Recall is "unanswerable questions refused", with Wilson 95% intervals:
+
+| budget (dev) | threshold | hard test: unanswerable refused | hard test: answerable refused | original: unanswerable refused | original: answerable refused |
+|---|---|---|---|---|---|
+| 0% | 0.6655 | 0/5 [0-43%] | 1/15 | 2/10 [6-51%] | 0/34 |
+| 10% | 0.6733 | 0/5 [0-43%] | 2/15 | 2/10 [6-51%] | 0/34 |
+| 20% | 0.7403 | 3/5 [23-88%] | 8/15 | 9/10 [60-98%] | 3/34 |
+
+ROC AUC of the score: original set **0.985**, hard dev 0.72, hard test **0.52** (chance is 0.5).
+
+What this shows:
+- On clearly off-topic questions the score separates well (AUC 0.985): at the 0% budget the gate refuses
+  2 of 10 unanswerable questions with no wrong refusals.
+- On **near-miss** questions (ECR instead of ACR, S3 instead of azurerm) it is at chance level. No threshold
+  helps there: at 20% the gate catches 3 of 5 near misses but refuses 8 of 15 answerable test questions.
+- So the gate stays **off by default**. `RAG_MIN_SIMILARITY=0.6655` is a safe cost filter for off-topic
+  traffic, nothing more; near-miss abstention has to come from the LLM's "unknown" status (measured once an
+  API key exists) or from a cross-encoder relevance score (the reranker item).
+- 5 unanswerable questions per hard split is very little; the intervals are wide and a single question
+  moves recall by 20 points. With the offline `hashing` embedder the gate is at chance on the hard set too
+  (AUC 0.51 dev / 0.52 test, measured locally).
 
 ### Prompt-injection guard
 
@@ -216,7 +248,7 @@ The question text is deliberately not logged, since it can contain user data.
 | `src/runbook_rag/pipeline.py` | retrieve, gate, generate, validate citations |
 | `src/runbook_rag/observability.py` | Request ids, stage timing, JSON log formatter, Prometheus-format metrics (no extra dependencies) |
 | `src/runbook_rag/api.py` | FastAPI app (OpenAPI docs at `/docs`) |
-| `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval |
+| `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval, similarity-gate calibration |
 | `tests/` | Unit and API tests with a fake LLM (no network, no cost) |
 | `.github/workflows/ci.yml` | Lint + tests, free retrieval eval on every push, full eval on demand |
 
