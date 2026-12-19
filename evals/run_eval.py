@@ -6,6 +6,8 @@
     python -m evals.run_eval
     # compare prompt versions
     python -m evals.run_eval --prompts v1 v2
+    # add a cross-encoder rerank row (local model, ~80 MB download on first use)
+    python -m evals.run_eval --retrieval-only --rerank fastembed
     # harder synthetic set (paraphrase, typo, multi-runbook, near miss), test split only
     python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
 
@@ -22,6 +24,7 @@ from pathlib import Path
 
 from runbook_rag.config import get_settings
 from runbook_rag.index import HybridIndex
+from runbook_rag.rerank import get_reranker, rerank
 
 HERE = Path(__file__).parent
 # USD per million tokens (input, output). Update if pricing changes.
@@ -66,12 +69,22 @@ def _div(a: float, b: float) -> float | None:
 
 
 # ---------------------------------------------------------------- retrieval
-def retrieval_case(index: HybridIndex, row: dict, k: int, mode: str = "hybrid") -> dict:
-    hits = index.search(row["question"], k=k, mode=mode)
+def retrieval_case(
+    index: HybridIndex, row: dict, k: int, mode: str = "hybrid", reranker=None, candidates: int = 20
+) -> dict:
+    t0 = time.perf_counter()
+    if reranker is None:
+        hits = index.search(row["question"], k=k, mode=mode)
+    else:
+        pool = index.search(row["question"], k=candidates, candidates=candidates)
+        t0 = time.perf_counter()  # time only the rerank stage
+        hits = rerank(pool, row["question"], reranker, k)
+    latency_ms = (time.perf_counter() - t0) * 1000
     docs = [h.chunk.doc_id for h in hits]
     rank = next((i + 1 for i, d in enumerate(docs) if d in row["expected_docs"]), None)
     return {"id": row["id"], "kind": row.get("kind"), "answerable": row["answerable"], "docs": docs,
-            "expected": row["expected_docs"], "rank": rank, "best_dense": max((h.dense for h in hits), default=0.0)}
+            "expected": row["expected_docs"], "rank": rank, "best_dense": max((h.dense for h in hits), default=0.0),
+            "latency_ms": round(latency_ms, 3)}
 
 
 def score_retrieval(cases: list[dict], k: int) -> dict:
@@ -189,6 +202,10 @@ def markdown(summary: dict) -> str:
     for name, rr in [("hybrid (BM25 + dense, RRF)", r)] + list(summary.get("retrieval_ablation", {}).items()):
         lines.append(f"| {pct(rr['hit@1'])}{ci(rr, 'hit@1')} | {pct(rr[f'hit@{k}'])} | {pct(rr.get(f'all@{k}'))} "
                      f"| {rr['mrr']:.3f}{ci(rr, 'mrr')} | {name} |")
+    if "rerank_latency_ms" in summary:
+        rl = summary["rerank_latency_ms"]
+        lines += ["", f"Rerank cost: p50 {rl['p50']} ms, p95 {rl['p95']} ms per question "
+                  f"({rl['candidates']} candidates, CPU)."]
     by_kind = summary.get("retrieval_by_kind") or {}
     if by_kind:
         lines += ["", "Hybrid, by question kind:", "", f"| kind | n | hit@1 | hit@{k} | all@{k} | MRR |",
@@ -231,6 +248,8 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--split", choices=["all", "dev", "test"], default="all",
                    help="tune on dev, report on test (datasets without a split field only support 'all')")
     p.add_argument("--limit", type=int)
+    p.add_argument("--rerank", metavar="NAME", help="also score hybrid + cross-encoder rerank (e.g. fastembed)")
+    p.add_argument("--rerank-candidates", type=int, default=s.rerank_candidates)
     a = p.parse_args(argv)
 
     rows = filter_split(load_dataset(Path(a.dataset)), a.split)[: a.limit]
@@ -246,6 +265,18 @@ def main(argv: list[str] | None = None) -> dict:
             m: score_retrieval([retrieval_case(index, r, a.top_k, m) for r in rows], a.top_k) for m in ("bm25", "dense")
         },
     }
+    if a.rerank:
+        rr = get_reranker(a.rerank)
+        if rr is None:
+            raise SystemExit(f"--rerank {a.rerank!r} disables reranking; use e.g. --rerank fastembed")
+        rr_cases = [retrieval_case(index, r, a.top_k, reranker=rr, candidates=a.rerank_candidates) for r in rows]
+        summary["retrieval_ablation"][f"hybrid + rerank ({rr.name})"] = score_retrieval(rr_cases, a.top_k)
+        lat = sorted(c["latency_ms"] for c in rr_cases)
+        if lat:
+            summary["rerank_latency_ms"] = {
+                "p50": round(statistics.median(lat), 1), "p95": round(lat[min(len(lat) - 1, int(0.95 * len(lat)))], 1),
+                "candidates": a.rerank_candidates,
+            }
 
     if not a.retrieval_only:
         from evals.judge import ClaudeJudge

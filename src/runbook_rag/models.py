@@ -30,6 +30,7 @@ class Retrieved(BaseModel):
     chunk_id: str
     score: float
     dense: float
+    rerank: float | None = None
 
 
 class Usage(BaseModel):
