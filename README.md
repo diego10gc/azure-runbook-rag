@@ -125,6 +125,27 @@ What this shows:
 - The confidence intervals overlap, so on 15 questions no retriever is *proven* better than
   another. The set needs to grow before a reranker gain can be claimed.
 
+#### Cross-encoder reranker (`--rerank fastembed`)
+
+Measured 2026-12-19 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/50456812579)):
+bge-small hybrid retrieval, top 20 candidates rescored by `Xenova/ms-marco-MiniLM-L-6-v2` on the
+GitHub runner's CPU, top-5 kept.
+
+| Set (answerable n) | retriever | hit@1 | hit@5 | all@5 | MRR | rerank latency p50 / p95 |
+|---|---|---|---|---|---|---|
+| original (34) | hybrid | 97.1% (33/34) | 100.0% | 100.0% | 0.985 | - |
+| original (34) | hybrid + rerank | **100.0% (34/34)** | 100.0% | 100.0% | **1.000** | 397 / 462 ms |
+| hard test (15) | hybrid | 93.3% (14/15) | 93.3% | 93.3% | 0.933 | - |
+| hard test (15) | hybrid + rerank | **100.0% (15/15)** | **100.0%** | 93.3% | **1.000** | 399 / 433 ms |
+
+How to read it:
+- The reranker fixed the one hit@1 miss on each set and broke none, but that is **one question
+  per set**. A percentile bootstrap gives a zero-width interval at 100%, so it is not shown; the
+  Wilson 95% lower bound for 15/15 is 79.6% (and 89.8% for 34/34). This is not a proven gain.
+- It costs about 0.4 s of CPU per question for 20 candidates, roughly 20 ms per passage; that is
+  the trade-off to weigh against fewer candidates or a smaller model.
+- It is off by default. The 70-question hard set (open PR) is where it should be re-measured.
+
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
 
