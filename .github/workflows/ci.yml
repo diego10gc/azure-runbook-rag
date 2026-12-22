@@ -43,6 +43,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: retrieval-eval, path: evals/results/ }
 
+  deployable:
+    # No Azure account needed: compile the Bicep, build the image, run it with the deployed limits.
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: az bicep build --file infra/main.bicep --stdout > /dev/null
+      - run: docker build -t runbook-rag .
+      - name: Smoke test (search-only, 0.5 CPU, 1 GiB)
+        run: |
+          docker run -d --name app --cpus 0.5 --memory 1g -e RAG_ANSWERS=off -p 8000:8000 runbook-rag
+          start=$(date +%s)
+          for _ in $(seq 60); do curl -fs localhost:8000/health && break; sleep 1; done || true
+          echo "healthy after $(( $(date +%s) - start )) s"
+          curl -fsS localhost:8000/health
+          curl -fsS localhost:8000/search -H 'content-type: application/json' \
+            -d '{"question": "Terraform says error acquiring the state lock"}' | tee search.json
+          grep -q terraform-state-lock search.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/ask -H 'content-type: application/json' \
+            -d '{"question": "x"}')" = 503
+          docker stats --no-stream app
+      - if: failure()
+        run: docker logs app
+
   full-eval:
     if: github.event_name == 'workflow_dispatch' && inputs.full_eval
     needs: test

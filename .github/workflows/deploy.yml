@@ -1,0 +1,58 @@
+name: deploy
+
+# Manual only. One-time setup: infra/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      enable_answers:
+        description: "Let /ask call the LLM (store anthropic-api-key in the vault first; costs money)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write # push the image to GHCR
+  id-token: write # OIDC sign-in to Azure
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      ENABLE_ANSWERS: ${{ inputs.enable_answers }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Build and push the image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+      - name: Check that Azure can pull the image
+        run: |
+          docker logout ghcr.io
+          docker manifest inspect "$IMAGE" > /dev/null || {
+            echo "::error::The GHCR package is private. Make it public once (infra/README.md, step 3), then re-run."
+            exit 1
+          }
+      - name: Deploy
+        run: |
+          az deployment group create --resource-group "$RESOURCE_GROUP" --name "rag-$GITHUB_RUN_ID" \
+            --template-file infra/main.bicep \
+            --parameters image="$IMAGE" enableAnswers="$ENABLE_ANSWERS" \
+            --query properties.outputs --output json > out.json
+          echo "URL=$(jq -r .url.value out.json)" >> "$GITHUB_ENV"
+      - name: Smoke test the live app
+        run: |
+          curl -fsS --retry 12 --retry-delay 5 --retry-all-errors "$URL/health"
+          echo "Deployed: $URL/docs" >> "$GITHUB_STEP_SUMMARY"
