@@ -26,7 +26,7 @@ class Settings:
     index_dir: str = field(default_factory=lambda: _env("RAG_INDEX_DIR", "index"))
     top_k: int = field(default_factory=lambda: int(_env("RAG_TOP_K", "5")))
     # Below this best dense similarity we answer "unknown" without calling the LLM.
-    # 0 disables the gate. Tune it with evals/run_eval.py --retrieval-only.
+    # 0 disables the gate (default). Pick a value with `python -m evals.calibrate_gate`.
     min_similarity: float = field(default_factory=lambda: float(_env("RAG_MIN_SIMILARITY", "0")))
     prompt_version: str = field(default_factory=lambda: _env("RAG_PROMPT_VERSION", "v2"))
 
