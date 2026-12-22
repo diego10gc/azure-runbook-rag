@@ -69,7 +69,13 @@ def metrics() -> Response:
 
 @app.get("/health")
 def health(p: RagPipeline = Depends(get_pipeline)) -> dict:
-    return {"status": "ok", "chunks": len(p.index.chunks), "embedder": p.index.embedder.name, "model": p.generator.model}
+    return {
+        "status": "ok",
+        "chunks": len(p.index.chunks),
+        "embedder": p.index.embedder.name,
+        "model": p.generator.model,
+        "answers": p.settings.answers,
+    }
 
 
 @app.post("/search", response_model=list[Retrieved])
@@ -81,6 +87,8 @@ def search(req: AskRequest, p: RagPipeline = Depends(get_pipeline)) -> list[Retr
 
 @app.post("/ask", response_model=AskResponse)
 def ask(req: AskRequest, request: Request, p: RagPipeline = Depends(get_pipeline)) -> AskResponse:
+    if not p.settings.answers:
+        raise HTTPException(status_code=503, detail="Answers are off in this deployment; use POST /search.")
     trace = Trace(request.state.request_id)
     try:
         res = p.ask(req.question, top_k=req.top_k, trace=trace)
