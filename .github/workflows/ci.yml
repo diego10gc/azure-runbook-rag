@@ -62,7 +62,7 @@ jobs:
             -d '{"question": "Terraform says error acquiring the state lock"}' | tee search.json
           grep -q terraform-state-lock search.json
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/ask -H 'content-type: application/json' \
-            -d '{"question": "x"}')" = 503
+            -d '{"question": "state lock"}')" = 503
           docker stats --no-stream app
       - if: failure()
         run: docker logs app
