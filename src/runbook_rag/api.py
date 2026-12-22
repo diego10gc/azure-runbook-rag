@@ -15,6 +15,7 @@ from .llm import ClaudeGenerator
 from .models import AskRequest, AskResponse, Retrieved
 from .observability import REQUEST_ID_HEADER, Metrics, Trace, configure_json_logging, new_request_id
 from .pipeline import RagPipeline
+from .rerank import get_reranker
 
 log = logging.getLogger("runbook_rag")
 METRICS = Metrics()
@@ -23,7 +24,9 @@ METRICS = Metrics()
 @lru_cache
 def get_pipeline() -> RagPipeline:
     s = get_settings()
-    return RagPipeline(HybridIndex.load(s.index_dir), ClaudeGenerator(s.model, s.effort), s)
+    return RagPipeline(
+        HybridIndex.load(s.index_dir), ClaudeGenerator(s.model, s.effort), s, reranker=get_reranker(s.reranker)
+    )
 
 
 @asynccontextmanager

@@ -1,4 +1,4 @@
-"""retrieve -> gate -> (flag injections) -> generate -> validate citations."""
+"""retrieve -> (rerank) -> gate -> (flag injections) -> generate -> validate citations."""
 from __future__ import annotations
 
 import time
@@ -9,13 +9,17 @@ from .index import HybridIndex
 from .llm import Generator
 from .models import AskResponse, Citation, Claim, Retrieved, Usage
 from .observability import Trace
+from .rerank import Reranker, rerank
 
 NO_CONTEXT = "I don't know: the runbooks I have don't cover this question."
 
 
 class RagPipeline:
-    def __init__(self, index: HybridIndex, generator: Generator, settings: Settings):
+    def __init__(
+        self, index: HybridIndex, generator: Generator, settings: Settings, reranker: Reranker | None = None
+    ):
         self.index = index
+        self.reranker = reranker
         self.generator = generator
         self.settings = settings
 
@@ -25,9 +29,19 @@ class RagPipeline:
         t0 = time.perf_counter()
         trace = trace or Trace()
         pv = prompt_version or self.settings.prompt_version
+        k = top_k or self.settings.top_k
         with trace.span("retrieve"):
-            hits = self.index.search(question, k=top_k or self.settings.top_k)
-        retrieved = [Retrieved(chunk_id=h.chunk.id, score=round(h.score, 5), dense=round(h.dense, 4)) for h in hits]
+            hits = self.index.search(question, k=self.settings.rerank_candidates if self.reranker else k)
+        if self.reranker:
+            with trace.span("rerank"):
+                hits = rerank(hits, question, self.reranker, k)
+        retrieved = [
+            Retrieved(
+                chunk_id=h.chunk.id, score=round(h.score, 5), dense=round(h.dense, 4),
+                rerank=None if h.rerank is None else round(h.rerank, 4),
+            )
+            for h in hits
+        ]
         flagged = [h.chunk.id for h in hits if scan(h.chunk.text)]
         base = dict(
             question=question, retrieved=retrieved, flagged_sources=flagged, prompt_version=pv, model=self.generator.model

@@ -29,6 +29,9 @@ class Settings:
     # 0 disables the gate (default). Pick a value with `python -m evals.calibrate_gate`.
     min_similarity: float = field(default_factory=lambda: float(_env("RAG_MIN_SIMILARITY", "0")))
     prompt_version: str = field(default_factory=lambda: _env("RAG_PROMPT_VERSION", "v2"))
+    # Optional cross-encoder rerank of the top-N hybrid hits ("" = off; "fastembed" = local MiniLM).
+    reranker: str = field(default_factory=lambda: _env("RAG_RERANKER", ""))
+    rerank_candidates: int = field(default_factory=lambda: int(_env("RAG_RERANK_CANDIDATES", "20")))
 
 
 def get_settings() -> Settings:

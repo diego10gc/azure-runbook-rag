@@ -28,6 +28,7 @@ class Hit:
     dense: float  # cosine similarity
     bm25_rank: int | None
     dense_rank: int
+    rerank: float | None = None  # cross-encoder score, set only when a reranker ran
 
 
 class HybridIndex:

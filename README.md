@@ -37,6 +37,7 @@ flowchart LR
 |---|---|---|
 | Chunking | Split each runbook on `##` sections (Symptoms / Cause / Fix / Verify); every chunk carries the runbook title | A "Fix" chunk on its own doesn't say what it fixes |
 | Retrieval | BM25 + dense vectors (`BAAI/bge-small-en-v1.5`, runs locally via fastembed), fused with Reciprocal Rank Fusion | BM25 catches exact error codes (`AADSTS7000222`, `NU1301`); vectors catch paraphrases |
+| Rerank | Optional (`RAG_RERANKER=fastembed`): a local cross-encoder (`ms-marco-MiniLM-L-6-v2`, CPU) rescores the top 20 hybrid hits and keeps the top k | Reads question and passage together, so it can fix ordering mistakes the bi-encoder makes; costs one model pass per candidate |
 | Gate | Optional: if the best similarity is below `RAG_MIN_SIMILARITY`, return `unknown` without calling the LLM | Saves cost and avoids answering from irrelevant context |
 | Generation | Claude with **structured output** (`status`, `answer`, `claims[]` each with `sources[]`), versioned prompts | Claim-level citations make grounding checkable |
 | Validation | Source ids the model cites that were not in the context are dropped and reported | Never trust citations blindly |
@@ -150,6 +151,27 @@ What the 40-question version showed (2026-12-12):
 - The confidence intervals overlapped on 15 questions, so the set was grown to 30 (above). They
   still overlap between retrievers, so a reranker must show a large gain, or be compared with a
   paired test, before it is claimed as better.
+
+#### Cross-encoder reranker (`--rerank fastembed`)
+
+Measured 2026-12-19 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/50456812579)):
+bge-small hybrid retrieval, top 20 candidates rescored by `Xenova/ms-marco-MiniLM-L-6-v2` on the
+GitHub runner's CPU, top-5 kept.
+
+| Set (answerable n) | retriever | hit@1 | hit@5 | all@5 | MRR | rerank latency p50 / p95 |
+|---|---|---|---|---|---|---|
+| original (34) | hybrid | 97.1% (33/34) | 100.0% | 100.0% | 0.985 | - |
+| original (34) | hybrid + rerank | **100.0% (34/34)** | 100.0% | 100.0% | **1.000** | 397 / 462 ms |
+| hard test (15) | hybrid | 93.3% (14/15) | 93.3% | 93.3% | 0.933 | - |
+| hard test (15) | hybrid + rerank | **100.0% (15/15)** | **100.0%** | 93.3% | **1.000** | 399 / 433 ms |
+
+How to read it:
+- The reranker fixed the one hit@1 miss on each set and broke none, but that is **one question
+  per set**. A percentile bootstrap gives a zero-width interval at 100%, so it is not shown; the
+  Wilson 95% lower bound for 15/15 is 79.6% (and 89.8% for 34/34). This is not a proven gain.
+- It costs about 0.4 s of CPU per question for 20 candidates, roughly 20 ms per passage; that is
+  the trade-off to weigh against fewer candidates or a smaller model.
+- It is off by default. The 70-question hard set (open PR) is where it should be re-measured.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
@@ -268,10 +290,11 @@ The question text is deliberately not logged, since it can contain user data.
 | `src/runbook_rag/chunking.py` | Front matter parsing and heading-aware chunking |
 | `src/runbook_rag/embeddings.py` | `fastembed` (bge-small) and offline `hashing` embedders |
 | `src/runbook_rag/index.py` | Hybrid BM25 + dense index with RRF, save/load |
+| `src/runbook_rag/rerank.py` | Optional cross-encoder reranker (fastembed, local) over the hybrid candidates |
 | `src/runbook_rag/prompts.py` | Versioned system prompts (`v1` baseline, `v2` strict grounding, `v3` v2 + injection boundary) and escaped source rendering |
 | `src/runbook_rag/guard.py` | Prompt-injection detection and line stripping for retrieved text |
 | `src/runbook_rag/llm.py` | Claude structured-output generator behind a `Generator` protocol |
-| `src/runbook_rag/pipeline.py` | retrieve, gate, generate, validate citations |
+| `src/runbook_rag/pipeline.py` | retrieve, (rerank), gate, generate, validate citations |
 | `src/runbook_rag/observability.py` | Request ids, stage timing, JSON log formatter, Prometheus-format metrics (no extra dependencies) |
 | `src/runbook_rag/api.py` | FastAPI app (OpenAPI docs at `/docs`) |
 | `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval, similarity-gate calibration |
@@ -281,7 +304,7 @@ The question text is deliberately not logged, since it can contain user data.
 ## Configuration
 
 See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort for answers,
-`claude-sonnet-5-5` as the judge, top-5 retrieval, prompt `v2`, gate off.
+`claude-sonnet-5-5` as the judge, top-5 retrieval, prompt `v2`, gate off, reranker off.
 
 ## Limitations
 
@@ -289,7 +312,7 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 - Key-fact matching is a substring check, so it can miss correct paraphrases.
 - The judge is itself an LLM; spot-check its "unsupported" verdicts (the results JSON stores its reasons).
 - The injection guard is pattern-based: it misses paraphrased and obfuscated attacks (see the table above) and its test cases are synthetic.
-- No reranker yet; with a larger corpus, a cross-encoder reranker on the top 20 is the next step.
+- The reranker is off by default and only scored on retrieval; whether it improves answers is unmeasured until a full run with an API key. The gate still uses the dense similarity, not the reranker score.
 - Metrics are kept in process memory: with several uvicorn workers each reports its own counters, and they reset
   on restart. Stage timings are not exported as OpenTelemetry spans yet; the stage names are chosen to map 1:1
   when an exporter (e.g. Azure Monitor) is added.
