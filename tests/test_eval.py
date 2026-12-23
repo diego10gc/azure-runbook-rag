@@ -1,11 +1,16 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from evals.run_eval import (
     bootstrap_ci,
     fact_present,
     filter_split,
     load_dataset,
+    markdown,
+    mcnemar_exact,
+    paired_compare,
     score_generation,
     score_retrieval,
     score_retrieval_by_kind,
@@ -125,3 +130,44 @@ def test_hard_dataset_key_facts_are_in_the_expected_runbooks():
 def test_hard_dataset_test_split_has_30_answerable():
     rows = filter_split(load_dataset(EVALS / "dataset_hard.jsonl"), "test")
     assert sum(r["answerable"] for r in rows) == 30
+
+
+def test_mcnemar_exact_known_values():
+    assert mcnemar_exact(0, 0) == 1.0
+    assert mcnemar_exact(2, 0) == 0.5  # 2 * 0.5**2: two wins and no losses prove nothing
+    assert mcnemar_exact(6, 0) == 0.0312  # 2 * 0.5**6: the smallest clean sweep below 0.05
+    assert mcnemar_exact(3, 5) == mcnemar_exact(5, 3)
+    assert mcnemar_exact(4, 4) == 1.0  # capped at 1
+
+
+def _case(id_, rank, docs, expected=("a",), answerable=True):
+    return {"id": id_, "answerable": answerable, "rank": rank, "docs": docs, "expected": list(expected), "best_dense": 0.5}
+
+
+def test_paired_compare_counts_fixed_and_broken_questions():
+    base = [_case("q1", 2, ["x", "a"]), _case("q2", 1, ["a", "x"]), _case("q3", None, ["x", "y"]),
+            _case("n1", None, ["x"], (), answerable=False)]
+    new = [_case("q1", 1, ["a", "x"]), _case("q2", 2, ["x", "a"]), _case("q3", 2, ["x", "a"]),
+           _case("n1", None, ["y"], (), answerable=False)]
+    c = paired_compare(base, new, 2)
+    assert c["n"] == 3  # unanswerable questions have no rank to compare
+    assert (c["hit@1"]["fixed"], c["hit@1"]["broke"]) == (["q1"], ["q2"])
+    assert (c["hit@2"]["fixed"], c["hit@2"]["broke"]) == (["q3"], [])
+    assert c["all@2"]["fixed"] == ["q3"]
+    assert c["hit@2"]["p"] == 1.0
+    assert round(c["mrr_diff"], 4) == round((0.5 - 0.5 + 0.5) / 3, 4)
+    lo, hi = c["mrr_diff_ci95"]
+    assert lo <= c["mrr_diff"] <= hi
+
+
+def test_paired_compare_rejects_different_questions():
+    with pytest.raises(ValueError):
+        paired_compare([_case("q1", 1, ["a"])], [_case("q2", 1, ["a"])], 1)
+
+
+def test_markdown_shows_the_paired_comparison():
+    cases = [_case("q1", 2, ["x", "a"])]
+    better = [_case("q1", 1, ["a", "x"])]
+    text = markdown({"retrieval": score_retrieval(cases, 2), "top_k": 2, "embedder": "e",
+                     "rerank_paired": paired_compare(cases, better, 2)})
+    assert "| hit@1 | 1 (q1) | 0 | 1.0 |" in text

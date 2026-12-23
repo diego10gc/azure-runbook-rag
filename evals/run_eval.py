@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import statistics
 import time
@@ -117,6 +118,42 @@ def score_retrieval_by_kind(cases: list[dict], k: int) -> dict:
     return {kind: score_retrieval([c for c in cases if c.get("kind") == kind], k) for kind in kinds}
 
 
+def mcnemar_exact(fixed: int, broke: int) -> float:
+    """Two-sided exact McNemar p-value from the questions where two systems disagree.
+
+    Only disagreements carry information: if both variants were equally good, each one would
+    be a coin flip. Exact binomial, because the counts here are far too small for chi-squared.
+    """
+    n = fixed + broke
+    tail = sum(math.comb(n, i) for i in range(min(fixed, broke) + 1)) / 2**n
+    return round(min(1.0, 2 * tail), 4)
+
+
+def paired_compare(base: list[dict], new: list[dict], k: int) -> dict:
+    """Compare two retrievers on the *same* answerable questions.
+
+    Overlapping per-system intervals do not answer "is B better than A?", since both face the
+    same hard questions. Pairing does: which questions did B fix, which did it break.
+    """
+    if [c["id"] for c in base] != [c["id"] for c in new]:
+        raise ValueError("paired comparison needs the same questions in the same order")
+    pairs = [(b, n) for b, n in zip(base, new, strict=True) if b["answerable"]]
+    checks = {
+        "hit@1": lambda c: c["rank"] == 1,
+        f"hit@{k}": lambda c: c["rank"] is not None,
+        f"all@{k}": lambda c: set(c["expected"]) <= set(c["docs"]),
+    }
+    out: dict = {"n": len(pairs)}
+    for name, ok in checks.items():
+        fixed = [n["id"] for b, n in pairs if ok(n) and not ok(b)]
+        broke = [n["id"] for b, n in pairs if ok(b) and not ok(n)]
+        out[name] = {"fixed": fixed, "broke": broke, "p": mcnemar_exact(len(fixed), len(broke))}
+    rr = [(1 / n["rank"] if n["rank"] else 0.0) - (1 / b["rank"] if b["rank"] else 0.0) for b, n in pairs]
+    out["mrr_diff"] = _div(sum(rr), len(rr))
+    out["mrr_diff_ci95"] = bootstrap_ci(rr)
+    return out
+
+
 # --------------------------------------------------------------- generation
 def score_generation(cases: list[dict]) -> dict:
     ans = [c for c in cases if c["answerable"]]
@@ -206,6 +243,16 @@ def markdown(summary: dict) -> str:
         rl = summary["rerank_latency_ms"]
         lines += ["", f"Rerank cost: p50 {rl['p50']} ms, p95 {rl['p95']} ms per question "
                   f"({rl['candidates']} candidates, CPU)."]
+    if (paired := summary.get("rerank_paired")) and paired["n"]:
+        def ids(q: list[str]) -> str:
+            return f"{len(q)} ({', '.join(q)})" if q else "0"
+
+        lines += ["", f"Rerank vs hybrid on the same {paired['n']} questions (exact McNemar):", "",
+                  "| metric | fixed | broke | p |", "|---|---|---|---|"]
+        lines += [f"| {m} | {ids(c['fixed'])} | {ids(c['broke'])} | {c['p']} |"
+                  for m, c in paired.items() if isinstance(c, dict)]
+        lo, hi = paired["mrr_diff_ci95"]
+        lines += ["", f"MRR difference {paired['mrr_diff']:+.3f} (paired bootstrap 95% CI {lo:+.3f} to {hi:+.3f})."]
     by_kind = summary.get("retrieval_by_kind") or {}
     if by_kind:
         lines += ["", "Hybrid, by question kind:", "", f"| kind | n | hit@1 | hit@{k} | all@{k} | MRR |",
@@ -271,6 +318,8 @@ def main(argv: list[str] | None = None) -> dict:
             raise SystemExit(f"--rerank {a.rerank!r} disables reranking; use e.g. --rerank fastembed")
         rr_cases = [retrieval_case(index, r, a.top_k, reranker=rr, candidates=a.rerank_candidates) for r in rows]
         summary["retrieval_ablation"][f"hybrid + rerank ({rr.name})"] = score_retrieval(rr_cases, a.top_k)
+        summary["rerank_cases"] = rr_cases
+        summary["rerank_paired"] = paired_compare(rcases, rr_cases, a.top_k)
         lat = sorted(c["latency_ms"] for c in rr_cases)
         if lat:
             summary["rerank_latency_ms"] = {
