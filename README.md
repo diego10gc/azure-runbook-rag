@@ -207,6 +207,26 @@ What this shows:
   moves recall by 20 points. With the offline `hashing` embedder the gate is at chance on the hard set too
   (AUC 0.51 dev / 0.52 test, measured locally).
 
+#### Would the reranker score make a better gate?
+
+No, not on near misses. `python -m evals.calibrate_gate --rerank fastembed` repeats the calibration on the
+best cross-encoder score (raw logit, top 20 candidates) for the same questions: 70-question hard set, CI 2026-12-24
+([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/51530286426)). At the 0% dev budget:
+
+| score | threshold | hard test: AUC | hard test: near misses refused | hard test: answerable refused | original: AUC | original: unanswerable refused | original: answerable refused |
+|---|---|---|---|---|---|---|---|
+| dense similarity | 0.6488 | 0.39 | 0/5 | 3/30 | 0.985 | 1/10 | 0/34 |
+| reranker | -5.4393 | 0.43 | 0/5 | 6/30 | 1.000 | 7/10 | 0/34 |
+
+- On the hard test split both scores are no better than chance (0.5). The AUC difference is +0.04, paired
+  bootstrap 95% CI -0.10 to +0.20.
+- The likely reason: a cross-encoder scores topical relevance, and a near miss *is* on topic. The ACR runbook is
+  highly relevant to an ECR question; it just does not answer it.
+- On clearly off-topic questions the reranker gate refuses more (7 of 10 against 1 of 10) with no wrong refusals
+  there, but the same threshold refuses 6 of 30 answerable hard questions, and it adds a reranker pass per question.
+- So no reranker gate was added to the pipeline. Near-miss abstention is left to the LLM's "unknown" status, which
+  is unmeasured until there is an API key. With 5 near misses in the test split, only a large effect could show.
+
 ### Prompt-injection guard
 
 Retrieved runbooks are untrusted: anyone who can edit a wiki page can try to steer the
