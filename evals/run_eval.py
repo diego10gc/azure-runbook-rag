@@ -84,6 +84,7 @@ def retrieval_case(
     rank = next((i + 1 for i, d in enumerate(docs) if d in row["expected_docs"]), None)
     return {"id": row["id"], "kind": row.get("kind"), "answerable": row["answerable"], "docs": docs,
             "expected": row["expected_docs"], "rank": rank, "best_dense": max((h.dense for h in hits), default=0.0),
+            "best_rerank": max((h.rerank for h in hits if h.rerank is not None), default=None),
             "latency_ms": round(latency_ms, 3)}
 
 

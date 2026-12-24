@@ -2,8 +2,18 @@ from pathlib import Path
 
 import pytest
 
-from evals.calibrate_gate import calibrate, choose_threshold, gate_metrics, markdown, roc_auc, wilson
+from evals.calibrate_gate import (
+    auc_diff_ci,
+    calibrate,
+    choose_threshold,
+    gate_metrics,
+    main,
+    markdown,
+    roc_auc,
+    wilson,
+)
 from evals.run_eval import filter_split, load_dataset, retrieval_case
+from tests.test_rerank import KeywordReranker
 
 EVALS = Path(__file__).resolve().parents[1] / "evals"
 
@@ -70,3 +80,51 @@ def test_runs_on_real_hard_set(index):
     zero = r["rows"][0]
     assert zero["dev"]["abstained_answerable"] == 0  # budget 0 never refuses a dev answerable question
     assert r["rows"][1]["threshold"] >= zero["threshold"]
+
+
+def scored(dense: float, rerank: float, answerable: bool) -> dict:
+    return {"best_dense": dense, "best_rerank": rerank, "answerable": answerable}
+
+
+def test_retrieval_case_keeps_best_reranker_score(index):
+    row = {"id": "x", "question": "lock", "answerable": True, "expected_docs": ["terraform-state-lock"]}
+    assert retrieval_case(index, row, 5, reranker=KeywordReranker("terraform"))["best_rerank"] == 1.0
+    assert retrieval_case(index, row, 5)["best_rerank"] is None
+
+
+def test_same_metrics_work_on_the_reranker_score():
+    # dense ranks these backwards, the reranker ranks them perfectly; its raw logits are negative
+    cases = [scored(0.5, 3.2, True), scored(0.6, -2.0, True), scored(0.9, -7.5, False)]
+    assert roc_auc(cases) == 0.0 and roc_auc(cases, "best_rerank") == 1.0
+    m = gate_metrics(cases, -5.0, "best_rerank")
+    assert (m["abstained_unanswerable"], m["abstained_answerable"]) == (1, 0)
+    r = calibrate(cases, {"test": cases}, [0.0], "best_rerank")
+    assert r["auc"] == {"dev": 1.0, "test": 1.0} and r["rows"][0]["threshold"] == -2.0
+
+
+def test_threshold_rounds_down_for_negative_logits():
+    t = choose_threshold([-2.00004, 1.0], 0.0)
+    assert t == -2.0001  # rounding toward zero would refuse the -2.00004 question
+
+
+def test_auc_diff_ci_is_paired_and_seeded():
+    same = [scored(0.9, 0.9, True), scored(0.2, 0.2, True), scored(0.5, 0.5, False), scored(0.1, 0.1, False)]
+    assert auc_diff_ci(same) == (0.0, 0.0)  # identical scores: pairing removes all sampling noise
+    better = [scored(0.1, 5.0, True)] * 4 + [scored(0.9, -5.0, False)] * 4
+    assert auc_diff_ci(better) == (1.0, 1.0)
+    mixed = [scored(i / 10, (i * 7) % 10, i % 2 == 0) for i in range(10)]
+    lo, hi = auc_diff_ci(mixed)
+    assert lo < hi and auc_diff_ci(mixed) == (lo, hi)
+    assert auc_diff_ci([scored(0.5, 0.5, True)]) is None
+
+
+def test_main_compares_both_scores_over_the_same_questions(index, tmp_path, monkeypatch, capsys):
+    index.save(tmp_path / "idx")
+    monkeypatch.setattr("evals.calibrate_gate.get_reranker", lambda name: KeywordReranker("docker"))
+    monkeypatch.setattr("evals.calibrate_gate.HERE", tmp_path)
+    r = main(["--index", str(tmp_path / "idx"), "--rerank", "fake", "--dataset", str(EVALS / "dataset_hard.jsonl"),
+              "--holdout", str(EVALS / "dataset.jsonl")])
+    assert set(r["reranker"]["auc"]) == set(r["auc"]) == {"dev", "hard test", "original set"}
+    assert set(r["auc_diff_ci95"]) == {"hard test", "original set"}
+    out = capsys.readouterr().out
+    assert "best dense similarity" in out and "best reranker score (fake-keyword)" in out
