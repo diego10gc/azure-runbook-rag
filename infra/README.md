@@ -9,7 +9,7 @@ live subscription yet, so expect to iterate on the first run.
 | Image on GHCR, not Azure Container Registry | The repo is public, so the image can be too, and there is no registry bill. A private service would use ACR with an `AcrPull` role on the same identity. |
 | User-assigned identity + Key Vault reference | The API key is never in the template, the workflow or GitHub. The identity can only read this vault. |
 | OIDC from GitHub | No Azure client secret to store or rotate. |
-| Answers off by default | `/ask` is public and has no rate limit, so anyone could spend the API budget. |
+| Answers off by default | They cost money. When on, `/ask` needs a key and is capped at 5 answers a minute (`askPerMinute`). |
 | Log cap of 0.1 GB a day, max 1 replica | Limits what a demo can cost. |
 
 Container Apps includes a monthly free grant and charges nothing at zero replicas
@@ -49,13 +49,20 @@ You need rights to create app registrations and to assign roles in the subscript
 
 ## Switching answers on
 
-Only after `/ask` has authentication or a rate limit. Give yourself `Key Vault Secrets Officer` on the vault, then:
+Give yourself `Key Vault Secrets Officer` on the vault, then store the Anthropic key and a new random key that
+callers of `/ask` must send:
 
 ```bash
-az keyvault secret set --vault-name <vaultName output> --name anthropic-api-key --file key.txt  # then delete key.txt
+VAULT=<vaultName output>
+az keyvault secret set --vault-name $VAULT --name anthropic-api-key --file key.txt  # then delete key.txt
+az keyvault secret set --vault-name $VAULT --name ask-api-key --value "$(openssl rand -hex 32)" --output none
 ```
 
-and run the workflow again with *enable_answers* ticked.
+and run the workflow again with *enable_answers* ticked. The template always requires both secrets, so answers
+cannot be switched on without the caller key.
+
+At the default limit a leaked caller key can still trigger up to 7,200 answers a day (5 a minute), and the count
+restarts whenever the app scales from zero. Set a spend limit in the Anthropic Console as the hard cap.
 
 ## Removing it
 

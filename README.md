@@ -265,7 +265,7 @@ docker run -e ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY -p 8000:8000 azure-runbook-ra
 
 [`infra/`](infra/README.md) has a Bicep template for Azure Container Apps (scale to zero, Key Vault, managed
 identity) and a manual GitHub Actions workflow that signs in with OIDC, so no Azure password is stored.
-It deploys search-only by default: `/ask` returns 503 until answers are switched on. CI compiles the template
+It deploys search-only by default: `/ask` returns 503 until answers are switched on, and then it needs a caller key. CI compiles the template
 and smoke-tests the image; **it has not been deployed to a live subscription yet**.
 
 ### API
@@ -274,8 +274,17 @@ and smoke-tests the image; **it has not been deployed to a live subscription yet
 |---|---|
 | `POST /ask` | `{"question": "...", "top_k": 5}` returns `status` (`answered` / `unknown`), `answer`, `claims` with source ids, `citations`, `retrieved` chunks with scores, `abstained_by` (`gate` / `model`), `invalid_citations`, `latency_ms`, token `usage` |
 | `POST /search` | Retrieval only, no LLM call |
-| `GET /health` | Index size, embedder, model, whether answers are on |
-| `GET /metrics` | Prometheus text format: `rag_ask_total{status,abstained_by}`, `rag_stage_seconds` histogram per stage, `rag_llm_tokens_total{kind}`, `rag_invalid_citations_total`, `rag_ask_errors_total{error}`, `rag_http_requests_total{method,path,code}`, `rag_http_request_seconds` |
+| `GET /health` | Index size, embedder, model, whether answers are on and need a key |
+| `GET /metrics` | Prometheus text format: `rag_ask_total{status,abstained_by}`, `rag_stage_seconds` histogram per stage, `rag_llm_tokens_total{kind}`, `rag_invalid_citations_total`, `rag_ask_errors_total{error}`, `rag_ask_rejected_total{reason}`, `rag_http_requests_total{method,path,code}`, `rag_http_request_seconds` |
+
+`/ask` is the only endpoint that costs money, so it has two optional guards, both checked before the LLM is called:
+
+- `RAG_ASK_API_KEY`: callers must send it in `X-API-Key`, otherwise 401. The comparison is constant-time, and a
+  key that is set but blank stops the app at startup instead of leaving `/ask` open. With no key the app logs an
+  `ask_unprotected` warning.
+- `RAG_ASK_PER_MINUTE`: a sliding 60-second limit over all callers together; above it, 429 with `Retry-After`.
+  It is global because its job is to cap spend, and a per-IP limit would trust a forwarded header callers can
+  forge. Calls with a wrong key or an invalid body do not count against it.
 
 Every response carries an `X-Request-ID` header. Send your own (letters, digits, `.`, `_`, `-`, up to 64 chars)
 to correlate with upstream logs; anything else is replaced by a generated id. Each `/ask` writes one JSON log
@@ -303,6 +312,7 @@ The question text is deliberately not logged, since it can contain user data.
 | `src/runbook_rag/llm.py` | Claude structured-output generator behind a `Generator` protocol |
 | `src/runbook_rag/pipeline.py` | retrieve, (rerank), gate, generate, validate citations |
 | `src/runbook_rag/observability.py` | Request ids, stage timing, JSON log formatter, Prometheus-format metrics (no extra dependencies) |
+| `src/runbook_rag/access.py` | API key check and rate limiter for `/ask` |
 | `src/runbook_rag/api.py` | FastAPI app (OpenAPI docs at `/docs`) |
 | `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval, similarity-gate calibration |
 | `infra/` | Bicep for Azure Container Apps and the deployment guide |
@@ -322,7 +332,8 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 - The judge is itself an LLM; spot-check its "unsupported" verdicts (the results JSON stores its reasons).
 - The injection guard is pattern-based: it misses paraphrased and obfuscated attacks (see the table above) and its test cases are synthetic.
 - The reranker is off by default and only scored on retrieval; whether it improves answers is unmeasured until a full run with an API key. The gate still uses the dense similarity, not the reranker score.
-- `/ask` has no authentication or rate limit, so do not switch answers on for a public deployment before adding one.
+- `/ask` has one shared key, not user accounts, so one caller can use up the limit for everyone. The limit is
+  counted in memory per process and restarts with it, so it slows spending but is not a hard budget. `/search` is not limited.
 - Metrics are kept in process memory: with several uvicorn workers each reports its own counters, and they reset
   on restart. Stage timings are not exported as OpenTelemetry spans yet; the stage names are chosen to map 1:1
   when an exporter (e.g. Azure Monitor) is added.
