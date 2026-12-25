@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       enable_answers:
-        description: "Let /ask call the LLM (store anthropic-api-key in the vault first; costs money)"
+        description: "Let /ask call the LLM (store anthropic-api-key and ask-api-key in the vault first; costs money)"
         type: boolean
         default: false
 

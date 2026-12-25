@@ -7,8 +7,10 @@ from contextlib import asynccontextmanager
 from functools import lru_cache
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.security import APIKeyHeader
 
 from . import __version__
+from .access import RateLimiter, key_matches
 from .config import get_settings
 from .index import HybridIndex
 from .llm import ClaudeGenerator
@@ -19,6 +21,7 @@ from .rerank import get_reranker
 
 log = logging.getLogger("runbook_rag")
 METRICS = Metrics()
+API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False, description="Needed for /ask if a key is configured.")
 
 
 @lru_cache
@@ -29,13 +32,28 @@ def get_pipeline() -> RagPipeline:
     )
 
 
+@lru_cache
+def get_limiter() -> RateLimiter:
+    return RateLimiter(get_settings().ask_per_minute)
+
+
+def require_key(given: str | None = Depends(API_KEY_HEADER), p: RagPipeline = Depends(get_pipeline)) -> None:
+    expected = p.settings.ask_api_key
+    if expected and not key_matches(given, expected):
+        METRICS.inc("rag_ask_rejected_total", reason="auth")
+        raise HTTPException(status_code=401, detail="Missing or wrong X-API-Key header.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_json_logging()
     try:
-        app.dependency_overrides.get(get_pipeline, get_pipeline)()  # fail fast on a missing index
+        pipe = app.dependency_overrides.get(get_pipeline, get_pipeline)()  # fail fast on a missing index
     except FileNotFoundError as e:
         raise RuntimeError("Index not found. Run: python -m runbook_rag.ingest corpus/ --out index/") from e
+    app.dependency_overrides.get(get_limiter, get_limiter)()  # and on an invalid limit
+    if pipe.settings.answers and not pipe.settings.ask_api_key:
+        log.warning("ask_unprotected", extra={"fields": {"hint": "set RAG_ASK_API_KEY before exposing /ask"}})
     yield
 
 
@@ -75,6 +93,7 @@ def health(p: RagPipeline = Depends(get_pipeline)) -> dict:
         "embedder": p.index.embedder.name,
         "model": p.generator.model,
         "answers": p.settings.answers,
+        "ask_auth": bool(p.settings.ask_api_key),
     }
 
 
@@ -85,10 +104,20 @@ def search(req: AskRequest, p: RagPipeline = Depends(get_pipeline)) -> list[Retr
     return [Retrieved(chunk_id=h.chunk.id, score=round(h.score, 5), dense=round(h.dense, 4)) for h in hits]
 
 
-@app.post("/ask", response_model=AskResponse)
-def ask(req: AskRequest, request: Request, p: RagPipeline = Depends(get_pipeline)) -> AskResponse:
+@app.post("/ask", response_model=AskResponse, dependencies=[Depends(require_key)])
+def ask(
+    req: AskRequest,
+    request: Request,
+    p: RagPipeline = Depends(get_pipeline),
+    limiter: RateLimiter = Depends(get_limiter),
+) -> AskResponse:
     if not p.settings.answers:
         raise HTTPException(status_code=503, detail="Answers are off in this deployment; use POST /search.")
+    # Checked here, not in a dependency, so requests that fail validation don't use up the limit.
+    wait = limiter.try_acquire()
+    if wait is not None:
+        METRICS.inc("rag_ask_rejected_total", reason="rate_limit")
+        raise HTTPException(status_code=429, detail="Too many questions; retry later.", headers={"Retry-After": str(wait)})
     trace = Trace(request.state.request_id)
     try:
         res = p.ask(req.question, top_k=req.top_k, trace=trace)
