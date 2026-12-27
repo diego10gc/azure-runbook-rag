@@ -38,7 +38,7 @@ flowchart LR
 | Chunking | Split each runbook on `##` sections (Symptoms / Cause / Fix / Verify); every chunk carries the runbook title | A "Fix" chunk on its own doesn't say what it fixes |
 | Retrieval | BM25 + dense vectors (`BAAI/bge-small-en-v1.5`, runs locally via fastembed), fused with Reciprocal Rank Fusion | BM25 catches exact error codes (`AADSTS7000222`, `NU1301`); vectors catch paraphrases |
 | Rerank | Optional (`RAG_RERANKER=fastembed`): a local cross-encoder (`ms-marco-MiniLM-L-6-v2`, CPU) rescores the top 20 hybrid hits and keeps the top k | Reads question and passage together, so it can fix ordering mistakes the bi-encoder makes; costs one model pass per candidate |
-| Gate | Optional: if the best similarity is below `RAG_MIN_SIMILARITY`, return `unknown` without calling the LLM | Saves cost and avoids answering from irrelevant context |
+| Gate | Optional: if the best similarity is below `RAG_MIN_SIMILARITY`, return `unknown` without calling the LLM | Meant to save cost on irrelevant questions; off by default because it refuses good questions too (see calibration below) |
 | Generation | Claude with **structured output** (`status`, `answer`, `claims[]` each with `sources[]`), versioned prompts | Claim-level citations make grounding checkable |
 | Validation | Source ids the model cites that were not in the context are dropped and reported | Never trust citations blindly |
 | Injection guard | Retrieved text is escaped inside `<source>` tags, lines that look like injected instructions are stripped and their chunk ids returned as `flagged_sources`; prompt `v3` tells the model sources are data | A poisoned runbook should not be able to steer the answer (details below) |
@@ -90,6 +90,7 @@ python -m evals.run_eval --retrieval-only        # free, no API key
 python -m evals.run_eval                         # full run with the judge
 python -m evals.run_eval --prompts v1 v2         # compare prompt versions
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
+python -m evals.run_eval --retrieval-only --rerank fastembed --dataset evals/dataset_hard.jsonl --split test  # adds a paired comparison
 python -m evals.calibrate_gate                   # free: pick RAG_MIN_SIMILARITY on dev, score it on held-out sets
 ```
 
@@ -111,18 +112,7 @@ hashing embedder, fusion is slightly *worse* than BM25 alone, which is exactly w
 ablation is there to catch. On a 21-document corpus these numbers are near the ceiling; the
 retrieval questions get interesting once the corpus grows.
 
-Harder set, test split (15 answerable questions), measured 2026-12-12. bge-small rows are from
-CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/48943937404)); hashing rows were run locally with `RAG_EMBEDDER=hashing`.
-
-| Embedder | hit@1 [95% CI] | hit@5 | all@5 | MRR [95% CI] | retriever |
-|---|---|---|---|---|---|
-| bge-small-en-v1.5 | **93.3% [80-100%]** | **93.3%** | **93.3%** | **0.933 [0.80-1.00]** | hybrid (BM25 + dense, RRF) |
-| bge-small-en-v1.5 | 86.7% [67-100%] | 86.7% | 80.0% | 0.867 [0.67-1.00] | dense only |
-| - | 86.7% [67-100%] | 93.3% | 86.7% | 0.889 [0.71-1.00] | BM25 only |
-| hashing | 93.3% [80-100%] | 100.0% | 93.3% | 0.950 [0.85-1.00] | hybrid |
-| hashing | 73.3% [53-93%] | 93.3% | 86.7% | 0.822 [0.66-0.97] | dense only |
-
-Grown hard set, test split (**30** answerable questions), measured 2026-12-17 locally with
+Hard set, test split (**30** answerable questions), measured 2026-12-17 locally with
 `RAG_EMBEDDER=hashing python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test`
 (hashing rows); bge-small rows are from CI
 ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/49995693087)):
@@ -135,43 +125,50 @@ Grown hard set, test split (**30** answerable questions), measured 2026-12-17 lo
 | - | 73.3% [57-87%] | 93.3% | 83.3% | 0.811 [0.69-0.92] | BM25 only |
 | hashing | 66.7% [50-83%] | 93.3% | 86.7% | 0.761 [0.63-0.88] | dense only |
 
-With bge-small, hybrid hit@1 falls from 93.3% (15 questions) to 86.7% (30), and hybrid beats
-both single retrievers on every metric, though the intervals still overlap. Paraphrase is the weak
-kind (bge hybrid hit@1 73.3%, hit@5 86.7%, n=15): two paraphrased questions miss the top 5 entirely.
-With the weak hashing embedder the new questions are much harder (8/15 hit@1 vs 14/15 for the
-original 15) and multi-runbook recall drops (all@5 63.6%, n=11), which a good embedder mostly
-recovers (bge all@5 90.9%). Paraphrase recall is the gap a reranker or query rewriting must close.
+Hybrid beats both single retrievers on every metric with bge-small, though the intervals still overlap.
+Paraphrase is the weak kind (hybrid hit@1 73.3%, hit@5 86.7%, n=15): two paraphrased questions miss the
+top 5 entirely. With the weak hashing embedder multi-runbook recall drops too (all@5 63.6% against 90.9%
+with bge-small, n=11).
 
-What the 40-question version showed (2026-12-12):
-- hit@5 drops below 100% for the first time: with bge-small, one paraphrased question (no shared
-  error string) misses the top 5 entirely. Paraphrase is the weakest kind (hybrid hit@1 85.7%, n=7).
-- On the near-miss questions, the best dense similarity reaches 0.80 (unanswerable max), above the
-  answerable median of 0.72. A similarity threshold alone cannot reject them, which is the case
-  for the calibrated abstention work in the backlog.
-- The confidence intervals overlapped on 15 questions, so the set was grown to 30 (above). They
-  still overlap between retrievers, so a reranker must show a large gain, or be compared with a
-  paired test, before it is claimed as better.
+An earlier 40-question version of this set (15 answerable in test) gave 93.3% hit@1 for the same retriever.
+Doubling the questions brought that down to 86.7%, which is why the smaller set's numbers are no longer quoted.
 
 #### Cross-encoder reranker (`--rerank fastembed`)
 
-Measured 2026-12-19 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/50456812579)):
+Measured 2026-12-23 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/51269872947)):
 bge-small hybrid retrieval, top 20 candidates rescored by `Xenova/ms-marco-MiniLM-L-6-v2` on the
 GitHub runner's CPU, top-5 kept.
 
 | Set (answerable n) | retriever | hit@1 | hit@5 | all@5 | MRR | rerank latency p50 / p95 |
 |---|---|---|---|---|---|---|
 | original (34) | hybrid | 97.1% (33/34) | 100.0% | 100.0% | 0.985 | - |
-| original (34) | hybrid + rerank | **100.0% (34/34)** | 100.0% | 100.0% | **1.000** | 397 / 462 ms |
-| hard test (15) | hybrid | 93.3% (14/15) | 93.3% | 93.3% | 0.933 | - |
-| hard test (15) | hybrid + rerank | **100.0% (15/15)** | **100.0%** | 93.3% | **1.000** | 399 / 433 ms |
+| original (34) | hybrid + rerank | 100.0% (34/34) | 100.0% | 100.0% | 1.000 | 164 / 194 ms |
+| hard test (30) | hybrid | 86.7% (26/30) | 93.3% (28/30) | 90.0% (27/30) | 0.882 | - |
+| hard test (30) | hybrid + rerank | 86.7% (26/30) | 100.0% (30/30) | 96.7% (29/30) | 0.923 | 173 / 190 ms |
+
+Both variants face the same questions, so the runner also compares them question by question. On the hard
+test split:
+
+| metric | fixed by the reranker | broken by it | exact McNemar p |
+|---|---|---|---|
+| hit@1 | 2 | 2 | 1.0 |
+| hit@5 | 2 | 0 | 0.5 |
+| all@5 | 3 | 1 | 0.625 |
+
+MRR difference: +0.042, paired bootstrap 95% CI -0.053 to +0.152.
 
 How to read it:
-- The reranker fixed the one hit@1 miss on each set and broke none, but that is **one question
-  per set**. A percentile bootstrap gives a zero-width interval at 100%, so it is not shown; the
-  Wilson 95% lower bound for 15/15 is 79.6% (and 89.8% for 34/34). This is not a proven gain.
-- It costs about 0.4 s of CPU per question for 20 candidates, roughly 20 ms per passage; that is
-  the trade-off to weigh against fewer candidates or a smaller model.
-- It is off by default. The 70-question hard set (open PR) is where it should be re-measured.
+- **This does not show that the reranker helps.** The gains in hit@5 and all@5 are one to two questions net, no
+  p-value is below 0.5, and the MRR interval includes zero.
+- The unchanged hit@1 hides churn: it fixed two questions and broke two others. An aggregate score alone would
+  read as "no effect".
+- An earlier version of this README reported 100% hit@1 with the reranker on the hard set. That was 15 questions;
+  on 30 it does not hold.
+- With an exact McNemar test, at least 6 fixed questions with none broken are needed for p < 0.05. Here only 4 of
+  30 are wrong at rank 1, so this set cannot prove a hit@1 gain at all; it would take more hard questions.
+- The cost is one model pass per candidate. Median latency for 20 candidates ranged from about 165 to 400 ms per
+  question across CI runs on different days, so treat it as an order of magnitude.
+- It is off by default, and these numbers are the reason.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
@@ -184,28 +181,29 @@ set's dev split only, the highest threshold that refuses at most 0%, 10% or 20% 
 threshold is then frozen and scored on the hard test split and on the original 44 questions, which were not
 used to pick it. ROC AUC says whether *any* threshold could separate the two groups.
 
-bge-small, top-5, CI 2026-12-18 ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/50243918106)).
-Recall is "unanswerable questions refused", with Wilson 95% intervals:
+bge-small, top-5, on the 70-question hard set, CI 2026-12-23
+([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/51269872947)).
+Brackets are Wilson 95% intervals:
 
 | budget (dev) | threshold | hard test: unanswerable refused | hard test: answerable refused | original: unanswerable refused | original: answerable refused |
 |---|---|---|---|---|---|
-| 0% | 0.6655 | 0/5 [0-43%] | 1/15 | 2/10 [6-51%] | 0/34 |
-| 10% | 0.6733 | 0/5 [0-43%] | 2/15 | 2/10 [6-51%] | 0/34 |
-| 20% | 0.7403 | 3/5 [23-88%] | 8/15 | 9/10 [60-98%] | 3/34 |
+| 0% | 0.6488 | 0/5 [0-43%] | 3/30 | 1/10 [2-40%] | 0/34 |
+| 10% | 0.6654 | 0/5 [0-43%] | 7/30 | 2/10 [6-51%] | 0/34 |
+| 20% | 0.6755 | 0/5 [0-43%] | 9/30 | 2/10 [6-51%] | 0/34 |
 
-ROC AUC of the score: original set **0.985**, hard dev 0.72, hard test **0.52** (chance is 0.5).
+ROC AUC of the score: original set **0.985**, hard dev 0.50, hard test **0.39** (chance is 0.5).
 
 What this shows:
-- On clearly off-topic questions the score separates well (AUC 0.985): at the 0% budget the gate refuses
-  2 of 10 unanswerable questions with no wrong refusals.
-- On **near-miss** questions (ECR instead of ACR, S3 instead of azurerm) it is at chance level. No threshold
-  helps there: at 20% the gate catches 3 of 5 near misses but refuses 8 of 15 answerable test questions.
-- So the gate stays **off by default**. `RAG_MIN_SIMILARITY=0.6655` is a safe cost filter for off-topic
-  traffic, nothing more; near-miss abstention has to come from the LLM's "unknown" status (measured once an
-  API key exists) or from a cross-encoder relevance score (the reranker item).
-- 5 unanswerable questions per hard split is very little; the intervals are wide and a single question
-  moves recall by 20 points. With the offline `hashing` embedder the gate is at chance on the hard set too
-  (AUC 0.51 dev / 0.52 test, measured locally).
+- On clearly off-topic questions the score ranks well (AUC 0.985), but thresholds tuned on hard questions sit low
+  and catch only 1 or 2 of the 10.
+- On **near-miss** questions (ECR instead of ACR, S3 instead of azurerm) it is no better than chance. Every
+  threshold refuses answerable test questions and catches none of the 5 near misses.
+- The budget does not transfer: a threshold that refuses 0 of 30 answerable dev questions refuses 3 of 30 on test.
+- So the gate stays **off by default, and no threshold is recommended**. An earlier version of this README called
+  0.6655 a safe cost filter, based on 15 questions; at about that value it now refuses 7 of 30 answerable ones.
+- Near-miss abstention has to come from the LLM's "unknown" status (measured once an API key exists) or from a
+  cross-encoder relevance score (not tried yet).
+- 5 unanswerable questions per hard split is very little; one question moves that column by 20 points.
 
 ### Prompt-injection guard
 
@@ -321,7 +319,7 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 - Key-fact matching is a substring check, so it can miss correct paraphrases.
 - The judge is itself an LLM; spot-check its "unsupported" verdicts (the results JSON stores its reasons).
 - The injection guard is pattern-based: it misses paraphrased and obfuscated attacks (see the table above) and its test cases are synthetic.
-- The reranker is off by default and only scored on retrieval; whether it improves answers is unmeasured until a full run with an API key. The gate still uses the dense similarity, not the reranker score.
+- The reranker is off by default: on 30 hard questions its retrieval gain is not distinguishable from noise. Whether it improves answers is unmeasured until a full run with an API key. The gate still uses the dense similarity, not the reranker score.
 - `/ask` has no authentication or rate limit, so do not switch answers on for a public deployment before adding one.
 - Metrics are kept in process memory: with several uvicorn workers each reports its own counters, and they reset
   on restart. Stage timings are not exported as OpenTelemetry spans yet; the stage names are chosen to map 1:1
