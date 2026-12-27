@@ -38,8 +38,9 @@ jobs:
       # Harder synthetic set: report the held-out test split (dev is for tuning).
       - run: python -m evals.run_eval --retrieval-only --rerank fastembed --dataset evals/dataset_hard.jsonl --split test | tee eval-hard.txt
       - run: sed -n '/^### /,$p' eval-hard.txt >> "$GITHUB_STEP_SUMMARY"
-      # Similarity gate: threshold tuned on hard dev, reported on hard test and the original set.
-      - run: python -m evals.calibrate_gate | tee -a "$GITHUB_STEP_SUMMARY"
+      # Abstention gate, on the dense similarity and on the reranker score: threshold tuned on hard dev,
+      # reported on hard test and the original set.
+      - run: python -m evals.calibrate_gate --rerank fastembed | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: retrieval-eval, path: evals/results/ }
 

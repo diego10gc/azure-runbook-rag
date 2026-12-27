@@ -86,3 +86,5 @@ def test_eval_reports_rerank_ablation_and_latency(index, tmp_path, monkeypatch):
     row = s["retrieval_ablation"]["hybrid + rerank (fake-keyword)"]
     assert row["n_answerable"] >= 1 and "mrr" in row
     assert s["rerank_latency_ms"]["p50"] >= 0
+    assert s["rerank_paired"]["n"] == row["n_answerable"]
+    assert {c["id"] for c in s["rerank_cases"]} == {c["id"] for c in s["retrieval_cases"]}
