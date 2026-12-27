@@ -41,6 +41,8 @@ jobs:
       # Abstention gate, on the dense similarity and on the reranker score: threshold tuned on hard dev,
       # reported on hard test and the original set.
       - run: python -m evals.calibrate_gate --rerank fastembed | tee -a "$GITHUB_STEP_SUMMARY"
+      # Reranker size and candidate count: picked on hard dev, the pick alone scored on hard test.
+      - run: python -m evals.rerank_sweep | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: retrieval-eval, path: evals/results/ }
 
