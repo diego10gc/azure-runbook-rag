@@ -222,6 +222,19 @@ def cost(model: str, in_tok: int, out_tok: int) -> float | None:
     return None if not p else round(in_tok / 1e6 * p[0] + out_tok / 1e6 * p[1], 4)
 
 
+def markdown_paired(paired: dict) -> list[str]:
+    """Rerank against hybrid on the same questions: what it fixed, what it broke, and the MRR difference."""
+    def ids(q: list[str]) -> str:
+        return f"{len(q)} ({', '.join(q)})" if q else "0"
+
+    lines = ["", f"Rerank vs hybrid on the same {paired['n']} questions (exact McNemar):", "",
+             "| metric | fixed | broke | p |", "|---|---|---|---|"]
+    lines += [f"| {m} | {ids(c['fixed'])} | {ids(c['broke'])} | {c['p']} |"
+              for m, c in paired.items() if isinstance(c, dict)]
+    lo, hi = paired["mrr_diff_ci95"]
+    return [*lines, "", f"MRR difference {paired['mrr_diff']:+.3f} (paired bootstrap 95% CI {lo:+.3f} to {hi:+.3f})."]
+
+
 def markdown(summary: dict) -> str:
     r = summary["retrieval"]
     k = summary["top_k"]
@@ -245,15 +258,7 @@ def markdown(summary: dict) -> str:
         lines += ["", f"Rerank cost: p50 {rl['p50']} ms, p95 {rl['p95']} ms per question "
                   f"({rl['candidates']} candidates, CPU)."]
     if (paired := summary.get("rerank_paired")) and paired["n"]:
-        def ids(q: list[str]) -> str:
-            return f"{len(q)} ({', '.join(q)})" if q else "0"
-
-        lines += ["", f"Rerank vs hybrid on the same {paired['n']} questions (exact McNemar):", "",
-                  "| metric | fixed | broke | p |", "|---|---|---|---|"]
-        lines += [f"| {m} | {ids(c['fixed'])} | {ids(c['broke'])} | {c['p']} |"
-                  for m, c in paired.items() if isinstance(c, dict)]
-        lo, hi = paired["mrr_diff_ci95"]
-        lines += ["", f"MRR difference {paired['mrr_diff']:+.3f} (paired bootstrap 95% CI {lo:+.3f} to {hi:+.3f})."]
+        lines += markdown_paired(paired)
     by_kind = summary.get("retrieval_by_kind") or {}
     if by_kind:
         lines += ["", "Hybrid, by question kind:", "", f"| kind | n | hit@1 | hit@{k} | all@{k} | MRR |",
