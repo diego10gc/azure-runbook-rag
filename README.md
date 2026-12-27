@@ -91,6 +91,7 @@ python -m evals.run_eval                         # full run with the judge
 python -m evals.run_eval --prompts v1 v2         # compare prompt versions
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
 python -m evals.run_eval --retrieval-only --rerank fastembed --dataset evals/dataset_hard.jsonl --split test  # adds a paired comparison
+python -m evals.rerank_sweep                     # free: reranker size x candidate count, picked on dev, scored on test
 python -m evals.calibrate_gate                   # free: pick RAG_MIN_SIMILARITY on dev, score it on held-out sets
 ```
 
@@ -170,6 +171,33 @@ How to read it:
   question across CI runs on different days, so treat it as an order of magnitude.
 - It is off by default, and these numbers are the reason.
 
+#### How many candidates, and which cross-encoder size?
+
+`python -m evals.rerank_sweep` scores every combination on the hard set's **dev** split, picks one with a rule fixed
+in the code before the run (best MRR, then lowest latency), and scores only that pick on the test split. Measured
+2026-12-27 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52158810380)), 30 answerable dev questions:
+
+| reranker | candidates | hit@1 | all@5 | MRR | MRR vs hybrid [95% CI] | latency p50 |
+|---|---|---|---|---|---|---|
+| none (hybrid) | - | 90.0% | 96.7% | 0.939 | - | - |
+| MiniLM-L-6 | 10 | 96.7% | 100.0% | 0.983 | +0.044 [0.000, +0.106] | 201 ms |
+| MiniLM-L-6 | 20 | 96.7% | 100.0% | 0.983 | +0.044 [0.000, +0.106] | 261 ms |
+| MiniLM-L-6 | 40 | 96.7% | 100.0% | 0.983 | +0.044 [0.000, +0.106] | 459 ms |
+| MiniLM-L-12 | 10 | 96.7% | 100.0% | 0.978 | +0.039 [0.000, +0.100] | 367 ms |
+| MiniLM-L-12 | 20 | 96.7% | 96.7% | 0.975 | +0.036 [-0.006, +0.097] | 506 ms |
+| MiniLM-L-12 | 40 | 96.7% | 96.7% | 0.975 | +0.036 [-0.006, +0.097] | 864 ms |
+
+hit@5 is 100% in every row. The pick was MiniLM-L-6 with 10 candidates. On the 30 test questions it fixed one question
+and broke one at hit@1 (86.7%, same as hybrid) and at hit@5 (93.3%, same), and two and two at all@5 (90.0%, same).
+MRR was 0.900 against 0.882: +0.018, 95% CI -0.050 to +0.097.
+
+- **The dev gain did not carry over to the test split**, so the reranker stays off.
+- The bigger model and more candidates cost more latency (201 to 864 ms) and did not score higher on dev.
+- Dev cannot separate the settings: hybrid already gets 27 of 30 right at rank 1, and the three MiniLM-L-6 rows are
+  identical, so latency alone decided. That is not evidence that 10 candidates are as good as 20.
+- `RAG_RERANK_CANDIDATES` therefore stays at 20. In the section above, 20 candidates reached 100% hit@5 on test and 10
+  did not, but changing the setting because of test results would turn test into a second dev set.
+
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
 
@@ -201,8 +229,8 @@ What this shows:
 - The budget does not transfer: a threshold that refuses 0 of 30 answerable dev questions refuses 3 of 30 on test.
 - So the gate stays **off by default, and no threshold is recommended**. An earlier version of this README called
   0.6655 a safe cost filter, based on 15 questions; at about that value it now refuses 7 of 30 answerable ones.
-- Near-miss abstention has to come from the LLM's "unknown" status (measured once an API key exists) or from a
-  cross-encoder relevance score (not tried yet).
+- Near-miss abstention has to come from the LLM's "unknown" status (measured once an API key exists). A
+  cross-encoder relevance score was tried next and does not help either (below).
 - 5 unanswerable questions per hard split is very little; one question moves that column by 20 points.
 
 #### Would the reranker score make a better gate?
