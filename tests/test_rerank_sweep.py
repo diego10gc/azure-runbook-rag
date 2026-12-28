@@ -6,7 +6,8 @@ from evals.run_eval import filter_split, load_dataset
 from tests.test_rerank import KeywordReranker
 
 DATASET = rerank_sweep.HERE / "dataset_hard.jsonl"
-HARD = load_dataset(DATASET)
+EXTRA = rerank_sweep.HERE / "dataset_dev_extra.jsonl"
+HARD = load_dataset(DATASET) + load_dataset(EXTRA)
 
 
 def setting(name, mrr, ms):
@@ -35,7 +36,7 @@ def run(index, tmp_path, monkeypatch, rerankers, *argv):
     index.save(tmp_path / "idx")
     monkeypatch.setattr(rerank_sweep, "HERE", tmp_path)
     monkeypatch.setattr(rerank_sweep, "get_reranker", rerankers.get)
-    return rerank_sweep.main(["--index", str(tmp_path / "idx"), "--dataset", str(DATASET),
+    return rerank_sweep.main(["--index", str(tmp_path / "idx"), "--dataset", str(DATASET), "--extra-dev", str(EXTRA),
                               "--rerankers", *rerankers, *argv])
 
 
@@ -48,6 +49,9 @@ def test_only_the_setting_picked_on_dev_touches_the_test_split(index, tmp_path, 
     seen = [n for q, n in good.pools if q in test_questions]
     assert len(seen) == len(test_questions) and max(seen) <= r["chosen"]["candidates"]
     assert r["test_paired"]["n"] == r["test_chosen"]["n_answerable"] == 30
+    extra = {q["question"] for q in load_dataset(EXTRA)}
+    assert extra <= {q for q, _ in bad.pools}  # the extra dev questions take part in the choice
+    assert r["dev_hybrid"]["n_answerable"] == 30 + len(extra)
     out = capsys.readouterr().out
     assert "Picked on dev: good" in out and "exact McNemar" in out
 
@@ -62,3 +66,14 @@ def test_candidate_count_reaches_the_reranker(index, tmp_path, monkeypatch):
 def test_settings_that_cannot_work_are_rejected(argv):
     with pytest.raises(SystemExit):
         rerank_sweep.main(argv)
+
+
+def test_extra_dev_can_be_left_out(index, tmp_path, monkeypatch):
+    r = run(index, tmp_path, monkeypatch, {"x": KeywordReranker("agent")}, "--candidates", "10", "--extra-dev", "")
+    assert r["dev_hybrid"]["n_answerable"] == 30
+
+
+def test_extra_dev_file_with_test_questions_is_rejected(index, tmp_path, monkeypatch, capsys):
+    with pytest.raises(SystemExit):
+        run(index, tmp_path, monkeypatch, {"x": KeywordReranker("agent")}, "--extra-dev", str(DATASET))
+    assert "only dev questions" in capsys.readouterr().err
