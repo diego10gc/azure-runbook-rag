@@ -85,12 +85,30 @@ The set was grown from 40 to 70 on 2026-12-17 (16 paraphrase + 14 multi), writte
 looking at retrieval output and scored once. Caveat: the same author (an LLM, for this demo)
 wrote the corpus and the questions, so vocabulary overlap is likely higher than with real users.
 
+### Harder dev-only questions: `evals/dataset_dev_extra.jsonl`
+
+Hybrid retrieval already gets 27 of the 30 dev questions right at rank 1, so that split cannot tell two retrieval
+settings apart. This file adds 36 **synthetic**, answerable, single-runbook questions, for tuning only:
+
+| kind | n | what it tests | hybrid hit@1 | hybrid hit@5 |
+|---|---|---|---|---|
+| distractor | 12 | names another runbook's problem and rules it out ("the pull limit is gone, but the build now dies...") | 66.7% | 91.7% |
+| oblique | 12 | no technical vocabulary ("the system pulls the plug after an hour") | 25.0% | 75.0% |
+| detail | 12 | asks for one fact inside a runbook, without naming its symptom | 75.0% | 91.7% |
+| all | 36 | | 55.6% [39-72%] | 86.1% |
+
+Measured 2026-12-28 in CI with bge-small ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52242871180)).
+The questions were written and committed before they were scored, and none was changed or dropped afterwards. They are
+harder on purpose, so these scores say nothing about how the service does on real questions. The test split did not
+change: a unit test pins its hash.
+
 ```bash
 python -m evals.run_eval --retrieval-only        # free, no API key
 python -m evals.run_eval                         # full run with the judge
 python -m evals.run_eval --prompts v1 v2         # compare prompt versions
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
 python -m evals.run_eval --retrieval-only --rerank fastembed --dataset evals/dataset_hard.jsonl --split test  # adds a paired comparison
+python -m evals.run_eval --retrieval-only --dataset evals/dataset_dev_extra.jsonl  # harder, dev only
 python -m evals.rerank_sweep                     # free: reranker size x candidate count, picked on dev, scored on test
 python -m evals.calibrate_gate                   # free: pick RAG_MIN_SIMILARITY on dev, score it on held-out sets
 ```
@@ -173,30 +191,36 @@ How to read it:
 
 #### How many candidates, and which cross-encoder size?
 
-`python -m evals.rerank_sweep` scores every combination on the hard set's **dev** split, picks one with a rule fixed
-in the code before the run (best MRR, then lowest latency), and scores only that pick on the test split. Measured
-2026-12-27 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52158810380)), 30 answerable dev questions:
+`python -m evals.rerank_sweep` scores every combination on **dev** questions, picks one with a rule fixed in the code
+before the run (best MRR, then lowest latency), and scores only that pick on the test split. Measured 2026-12-28 in CI
+([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52242871180)) on 66 dev questions: the 30 answerable
+ones of the hard set's dev split plus the 36 harder ones above.
 
-| reranker | candidates | hit@1 | all@5 | MRR | MRR vs hybrid [95% CI] | latency p50 |
-|---|---|---|---|---|---|---|
-| none (hybrid) | - | 90.0% | 96.7% | 0.939 | - | - |
-| MiniLM-L-6 | 10 | 96.7% | 100.0% | 0.983 | +0.044 [0.000, +0.106] | 201 ms |
-| MiniLM-L-6 | 20 | 96.7% | 100.0% | 0.983 | +0.044 [0.000, +0.106] | 261 ms |
-| MiniLM-L-6 | 40 | 96.7% | 100.0% | 0.983 | +0.044 [0.000, +0.106] | 459 ms |
-| MiniLM-L-12 | 10 | 96.7% | 100.0% | 0.978 | +0.039 [0.000, +0.100] | 367 ms |
-| MiniLM-L-12 | 20 | 96.7% | 96.7% | 0.975 | +0.036 [-0.006, +0.097] | 506 ms |
-| MiniLM-L-12 | 40 | 96.7% | 96.7% | 0.975 | +0.036 [-0.006, +0.097] | 864 ms |
+| reranker | candidates | hit@1 | hit@5 | all@5 | MRR | MRR vs hybrid [95% CI] | latency p50 |
+|---|---|---|---|---|---|---|---|
+| none (hybrid) | - | 71.2% | 92.4% | 90.9% | 0.785 | - | - |
+| MiniLM-L-6 | 10 | 78.8% | 97.0% | 97.0% | 0.851 | +0.065 [+0.011, +0.124] | 305 ms |
+| MiniLM-L-6 | 20 | 78.8% | 93.9% | 93.9% | 0.842 | +0.057 [+0.001, +0.118] | 268 ms |
+| MiniLM-L-6 | 40 | 77.3% | 93.9% | 93.9% | 0.834 | +0.049 [-0.003, +0.106] | 475 ms |
+| MiniLM-L-12 | 10 | 77.3% | 95.5% | 95.5% | 0.839 | +0.054 [-0.005, +0.116] | 380 ms |
+| MiniLM-L-12 | 20 | 75.8% | 93.9% | 92.4% | 0.823 | +0.038 [-0.022, +0.103] | 525 ms |
+| MiniLM-L-12 | 40 | 75.8% | 92.4% | 90.9% | 0.820 | +0.035 [-0.026, +0.100] | 904 ms |
 
-hit@5 is 100% in every row. The pick was MiniLM-L-6 with 10 candidates. On the 30 test questions it fixed one question
-and broke one at hit@1 (86.7%, same as hybrid) and at hit@5 (93.3%, same), and two and two at all@5 (90.0%, same).
-MRR was 0.900 against 0.882: +0.018, 95% CI -0.050 to +0.097.
+The pick was MiniLM-L-6 with 10 candidates. On the 30 test questions it fixed one question and broke one at hit@1
+(86.7%, same as hybrid) and at hit@5 (93.3%, same), and two and two at all@5 (90.0%, same). MRR was 0.900 against
+0.882: +0.018, 95% CI -0.050 to +0.097.
 
-- **The dev gain did not carry over to the test split**, so the reranker stays off.
-- The bigger model and more candidates cost more latency (201 to 864 ms) and did not score higher on dev.
-- Dev cannot separate the settings: hybrid already gets 27 of 30 right at rank 1, and the three MiniLM-L-6 rows are
-  identical, so latency alone decided. That is not evidence that 10 candidates are as good as 20.
-- `RAG_RERANK_CANDIDATES` therefore stays at 20. In the section above, 20 candidates reached 100% hit@5 on test and 10
-  did not, but changing the setting because of test results would turn test into a second dev set.
+- **The reranker helps on the harder dev questions, but that is not confirmed on test**, so it stays off. The two dev
+  intervals above zero are the best of six settings, not corrected for trying six, so they are optimistic.
+- The harder questions did their job: with the 30 original dev questions alone (2026-12-27,
+  [run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52158810380)) the three MiniLM-L-6 rows were
+  identical and latency alone decided. Now they differ, and the same setting wins on MRR.
+- The gaps between reranker settings are still small (0.031 MRR from best to worst) and were not tested against each
+  other. What the table does show is that the bigger model and more candidates bought nothing.
+- Latency is one run on a shared CI machine; 10 candidates measuring slower than 20 here is noise.
+- `RAG_RERANK_CANDIDATES` stays at 20. In the section above, 20 candidates reached 100% hit@5 on test and 10 did not,
+  but changing the setting because of test results would turn test into a second dev set.
+- Showing a gain on held-out data needs a larger test set, written fresh, since this one has now been scored several times.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.

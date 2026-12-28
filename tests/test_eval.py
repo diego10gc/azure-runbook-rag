@@ -1,4 +1,6 @@
+import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -171,3 +173,28 @@ def test_markdown_shows_the_paired_comparison():
     text = markdown({"retrieval": score_retrieval(cases, 2), "top_k": 2, "embedder": "e",
                      "rerank_paired": paired_compare(cases, better, 2)})
     assert "| hit@1 | 1 (q1) | 0 | 1.0 |" in text
+
+
+def test_extra_dev_questions_are_well_formed_and_dev_only():
+    rows = load_dataset(EVALS / "dataset_dev_extra.jsonl")
+    hard = load_dataset(EVALS / "dataset_hard.jsonl")
+    original = load_dataset(EVALS / "dataset.jsonl")
+    assert len(rows) == 36
+    assert all(r["split"] == "dev" and r["synthetic"] is True and r["answerable"] for r in rows)
+    assert Counter(r["kind"] for r in rows) == {"distractor": 12, "oblique": 12, "detail": 12}
+    for field in ("id", "question"):  # the sweep pools these with the hard dev split
+        values = [r[field] for r in [*rows, *hard, *original]]
+        assert len(set(values)) == len(values)
+    # One right runbook each, and every runbook is the answer at least once.
+    assert all(len(r["expected_docs"]) == 1 for r in rows)
+    assert {r["expected_docs"][0] for r in rows} == {p.stem for p in CORPUS.glob("*.md")} - {"README"}
+    for r in rows:
+        text = (CORPUS / f"{r['expected_docs'][0]}.md").read_text()
+        assert all(fact_present(f, text) for f in r["key_facts"]), r["id"]
+
+
+def test_the_test_split_is_frozen():
+    """Reported numbers come from these questions. A new hash means the README results no longer apply."""
+    rows = filter_split(load_dataset(EVALS / "dataset_hard.jsonl"), "test")
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    assert digest == "920c5d2395f32ea5eac002ff6cc6706b92ea392743df24ff85640217a33af32c"

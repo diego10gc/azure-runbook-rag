@@ -3,7 +3,8 @@
     python -m evals.rerank_sweep                       # local models, no API key
     python -m evals.rerank_sweep --candidates 10 20 40 --rerankers fastembed
 
-Every reranker x candidate count is scored on the hard set's *dev* split only. One setting is picked there
+Every reranker x candidate count is scored on dev questions only: the hard set's *dev* split plus the
+dev-only questions in dataset_dev_extra.jsonl (`--extra-dev ""` leaves those out). One setting is picked there
 with a rule fixed in advance (`choose`): best MRR, and on a tie the cheaper one. Only that setting is then
 scored on the held-out test split, paired with plain hybrid retrieval. Trying many settings on the test
 split and reporting the best would overstate the result.
@@ -58,7 +59,7 @@ def sweep(index: HybridIndex, rows: list[dict], rerankers: list, counts: list[in
 def markdown(result: dict) -> str:
     k, base, best = result["top_k"], result["dev_hybrid"], result["chosen"]
     lines = [
-        f"### Rerank sweep ({result['embedder']}, top-{k}, hard dev split, {base['n_answerable']} answerable questions)", "",
+        f"### Rerank sweep ({result['embedder']}, top-{k}, dev questions, {base['n_answerable']} answerable questions)", "",
         f"| reranker | candidates | hit@1 | hit@{k} | all@{k} | MRR | MRR vs hybrid [95% CI] | p50 per question |",
         "|---|---|---|---|---|---|---|---|",
         f"| none (hybrid) | - | {pct(base['hit@1'])} | {pct(base[f'hit@{k}'])} | {pct(base[f'all@{k}'])} "
@@ -81,6 +82,8 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--index", default=s.index_dir)
     p.add_argument("--top-k", type=int, default=s.top_k)
     p.add_argument("--dataset", default=str(HERE / "dataset_hard.jsonl"), help="needs dev/test splits")
+    p.add_argument("--extra-dev", default=str(HERE / "dataset_dev_extra.jsonl"),
+                   help="more dev-only questions, pooled with the dev split; '' for none")
     p.add_argument("--rerankers", nargs="+", default=list(RERANKERS))
     p.add_argument("--candidates", type=int, nargs="+", default=[10, 20, 40])
     a = p.parse_args(argv)
@@ -90,16 +93,21 @@ def main(argv: list[str] | None = None) -> dict:
     if None in rerankers:
         p.error("--rerankers: '' and 'none' disable reranking; plain hybrid is always included")
 
+    extra = load_dataset(Path(a.extra_dev)) if a.extra_dev else []
+    if any(r.get("split") != "dev" for r in extra):
+        p.error("--extra-dev must hold only dev questions, or test questions would influence the choice")
+
     index = HybridIndex.load(a.index)
     rows = load_dataset(Path(a.dataset))
-    dev, test = filter_split(rows, "dev"), filter_split(rows, "test")
+    dev, test = filter_split(rows, "dev") + extra, filter_split(rows, "test")
     dev_base, settings = sweep(index, dev, rerankers, a.candidates, a.top_k)
     best = choose(settings)
     rr = next(r for r in rerankers if r.name == best["reranker"])
     test_base = [retrieval_case(index, r, a.top_k) for r in test]
     test_cases = [retrieval_case(index, r, a.top_k, reranker=rr, candidates=best["candidates"]) for r in test]
     result = {
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": a.dataset, "embedder": index.embedder.name,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), "dataset": a.dataset, "extra_dev": a.extra_dev,
+        "embedder": index.embedder.name,
         "top_k": a.top_k, "dev_hybrid": score_retrieval(dev_base, a.top_k), "settings": settings, "chosen": best,
         "test_hybrid": score_retrieval(test_base, a.top_k), "test_chosen": score_retrieval(test_cases, a.top_k),
         "test_paired": paired_compare(test_base, test_cases, a.top_k),
