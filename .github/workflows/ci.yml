@@ -10,6 +10,10 @@ on:
         description: "Run the full LLM eval (needs the ANTHROPIC_API_KEY secret; costs money)"
         type: boolean
         default: false
+      held_out_eval:
+        description: "Score the frozen second test set (free). Only to confirm a setting already picked on dev"
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -48,6 +52,24 @@ jobs:
       - run: python -m evals.rerank_sweep | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: retrieval-eval, path: evals/results/ }
+
+  held-out-eval:
+    # Manual on purpose: a test set that is scored on every push slowly turns into a tuning set.
+    if: github.event_name == 'workflow_dispatch' && inputs.held_out_eval
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e .
+      - run: python -m runbook_rag.ingest corpus --out index
+      - run: >-
+          python -m evals.run_eval --retrieval-only --dataset evals/dataset_test2.jsonl --split test
+          --rerank fastembed --rerank-candidates 10 | tee eval.txt
+      - run: sed -n '/^### /,$p' eval.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: held-out-eval, path: evals/results/ }
 
   deployable:
     # No Azure account needed: compile the Bicep, build the image, run it with the deployed limits.

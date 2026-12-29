@@ -222,6 +222,19 @@ The pick was MiniLM-L-6 with 10 candidates. On the 30 test questions it fixed on
   but changing the setting because of test results would turn test into a second dev set.
 - Showing a gain on held-out data needs a larger test set, written fresh, since this one has now been scored several times.
 
+#### Second held-out test: does the reranker gain hold?
+
+`evals/dataset_test2.jsonl` has 84 new **synthetic**, answerable, single-runbook questions, all `test`: one `symptom`
+(the problem in plain words), one `distractor`, one `oblique` and one `detail` question for each of the 21 runbooks.
+A unit test rejects near copies of any earlier question (word overlap of 50% or more) and pins the file's hash.
+
+The rule was committed with the questions, before anything was scored on them:
+
+- **One setting is tested**: MiniLM-L-6 with 10 candidates, the dev pick from the sweep above, against plain hybrid.
+- **One metric decides**: the MRR difference. The gain counts as confirmed only if its paired bootstrap 95% interval is
+  above zero. hit@1, hit@5 and the per-kind rows are descriptive.
+- It is scored once, by a manual CI job (`held_out_eval`), not on every push, so it does not become another tuning set.
+
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
 
