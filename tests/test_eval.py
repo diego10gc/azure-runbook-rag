@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -198,3 +199,39 @@ def test_the_test_split_is_frozen():
     rows = filter_split(load_dataset(EVALS / "dataset_hard.jsonl"), "test")
     digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
     assert digest == "920c5d2395f32ea5eac002ff6cc6706b92ea392743df24ff85640217a33af32c"
+
+
+def _words(question: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", question.lower()))
+
+
+def test_second_test_set_is_well_formed_and_balanced():
+    rows = load_dataset(EVALS / "dataset_test2.jsonl")
+    runbooks = {p.stem for p in CORPUS.glob("*.md")} - {"README"}
+    assert all(r["split"] == "test" and r["synthetic"] is True and r["answerable"] for r in rows)
+    # One question of each kind per runbook, so no runbook or style dominates the average.
+    cells = Counter((r["expected_docs"][0], r["kind"]) for r in rows if len(r["expected_docs"]) == 1)
+    assert cells == Counter((d, k) for d in runbooks for k in ("symptom", "distractor", "oblique", "detail"))
+    assert len(rows) == 84
+    for r in rows:
+        text = (CORPUS / f"{r['expected_docs'][0]}.md").read_text()
+        assert r["key_facts"] and all(fact_present(f, text) for f in r["key_facts"]), r["id"]
+
+
+def test_second_test_set_is_fresh():
+    """A near copy of a question used for tuning would not be held out."""
+    rows = load_dataset(EVALS / "dataset_test2.jsonl")
+    seen = [r for f in ("dataset", "dataset_hard", "dataset_dev_extra") for r in load_dataset(EVALS / f"{f}.jsonl")]
+    assert not {r["id"] for r in rows} & {r["id"] for r in seen}
+    for i, r in enumerate(rows):
+        a = _words(r["question"])
+        for other in [*seen, *rows[:i]]:
+            b = _words(other["question"])
+            assert len(a & b) / len(a | b) < 0.5, (r["id"], other["id"])
+
+
+def test_the_second_test_set_is_frozen():
+    """Committed before it was first scored, and must not change afterwards."""
+    rows = load_dataset(EVALS / "dataset_test2.jsonl")
+    digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    assert digest == "d31f5a05983a64d19ad266580dfac05e9984f781c9f97f2b0d223632333da8ec"
