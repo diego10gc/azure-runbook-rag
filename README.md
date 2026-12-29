@@ -110,6 +110,7 @@ python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --s
 python -m evals.run_eval --retrieval-only --rerank fastembed --dataset evals/dataset_hard.jsonl --split test  # adds a paired comparison
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_dev_extra.jsonl  # harder, dev only
 python -m evals.rerank_sweep                     # free: reranker size x candidate count, picked on dev, scored on test
+python -m evals.run_eval --retrieval-only --dataset evals/dataset_test2.jsonl --split test --rerank fastembed --rerank-candidates 10  # second held-out test
 python -m evals.calibrate_gate                   # free: pick RAG_MIN_SIMILARITY on dev, score it on held-out sets
 ```
 
@@ -220,7 +221,7 @@ The pick was MiniLM-L-6 with 10 candidates. On the 30 test questions it fixed on
 - Latency is one run on a shared CI machine; 10 candidates measuring slower than 20 here is noise.
 - `RAG_RERANK_CANDIDATES` stays at 20. In the section above, 20 candidates reached 100% hit@5 on test and 10 did not,
   but changing the setting because of test results would turn test into a second dev set.
-- Showing a gain on held-out data needs a larger test set, written fresh, since this one has now been scored several times.
+- Showing a gain on held-out data needed a larger, fresh test set, since this one had been scored several times. That is the next section.
 
 #### Second held-out test: does the reranker gain hold?
 
@@ -234,6 +235,27 @@ The rule was committed with the questions, before anything was scored on them:
 - **One metric decides**: the MRR difference. The gain counts as confirmed only if its paired bootstrap 95% interval is
   above zero. hit@1, hit@5 and the per-kind rows are descriptive.
 - It is scored once, by a manual CI job (`held_out_eval`), not on every push, so it does not become another tuning set.
+
+Result, 2026-12-29 ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52467808754), bge-small, top-5): **not confirmed**.
+
+| retriever (84 questions) | hit@1 [95% CI] | hit@5 | MRR [95% CI] |
+|---|---|---|---|
+| hybrid | **71.4% [62-81%]** | **90.5%** | **0.788 [0.71-0.86]** |
+| hybrid + rerank | 66.7% [57-77%] | 86.9% | 0.745 [0.66-0.82] |
+| dense only | 63.1% [52-74%] | 85.7% | 0.709 [0.62-0.79] |
+| BM25 only | 61.9% [51-73%] | 84.5% | 0.710 [0.62-0.79] |
+
+MRR difference, rerank minus hybrid: **-0.043, 95% CI -0.097 to +0.011**. At hit@1 the reranker fixed 5 questions and broke
+9 (exact McNemar p = 0.42); at hit@5 it fixed none and broke 3 (p = 0.25).
+
+- The +0.065 seen on dev did not carry over; the estimate here is negative. The interval includes zero, so this does not
+  show that the reranker hurts either. It stays off, and there is no evidence left for turning it on with this corpus.
+- Hybrid scores above dense only and BM25 only here too, as on the earlier sets. That was not a pre-set comparison
+  and was not tested.
+- `oblique` questions, with no technical vocabulary, are the weak spot of hybrid: hit@1 33.3% and hit@5 66.7% (n=21), against
+  95.2% and 100% for `detail`.
+- Limits: the author (an LLM) also wrote the corpus and had seen the earlier questions; there are four questions per runbook,
+  so they are not fully independent and the intervals may be too narrow; no multi-runbook or unanswerable questions.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
@@ -400,7 +422,7 @@ The question text is deliberately not logged, since it can contain user data.
 | `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval, similarity-gate calibration |
 | `infra/` | Bicep for Azure Container Apps and the deployment guide |
 | `tests/` | Unit and API tests with a fake LLM (no network, no cost) |
-| `.github/workflows/ci.yml` | Lint + tests, free retrieval eval on every push, full eval on demand, Bicep build and image smoke test |
+| `.github/workflows/ci.yml` | Lint + tests, free retrieval eval on every push, held-out and full evals on demand, Bicep build and image smoke test |
 | `.github/workflows/deploy.yml` | Manual deploy to Azure (OIDC) |
 
 ## Configuration
@@ -414,7 +436,7 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 - Key-fact matching is a substring check, so it can miss correct paraphrases.
 - The judge is itself an LLM; spot-check its "unsupported" verdicts (the results JSON stores its reasons).
 - The injection guard is pattern-based: it misses paraphrased and obfuscated attacks (see the table above) and its test cases are synthetic.
-- The reranker is off by default: on 30 hard questions its retrieval gain is not distinguishable from noise. Whether it improves answers is unmeasured until a full run with an API key. The gate still uses the dense similarity, not the reranker score.
+- The reranker is off by default: its gain on dev questions was not confirmed on 84 fresh held-out ones. Whether it improves answers is unmeasured until a full run with an API key. The gate still uses the dense similarity, not the reranker score.
 - `/ask` has one shared key, not user accounts, so one caller can use up the limit for everyone. The limit is
   counted in memory per process and restarts with it, so it slows spending but is not a hard budget. `/search` is not limited.
 - Metrics are kept in process memory: with several uvicorn workers each reports its own counters, and they reset
