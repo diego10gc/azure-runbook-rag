@@ -419,8 +419,8 @@ and log lines gain a `trace_id`, so a log line leads to its trace.
 
 - **No question, answer or exception text is exported.** OpenTelemetry records exception messages by default, and a
   provider error can quote the prompt, so only the error type is kept. A test sends a failing request and checks.
-- Spans are sent from a background thread, so a collector that is down does not fail or hold up answers. They are flushed
-  at shutdown; otherwise scaling to zero would lose the last ones.
+- Spans are sent from a background thread, so a collector that is down does not fail or hold up answers; what it
+  missed is dropped, not kept on disk. Queued spans are flushed at shutdown; otherwise scaling to zero would lose the last ones.
 - An endpoint that is set without the packages installed stops the app at startup, instead of silently exporting nothing.
 - The Azure exporter is a beta package and also sends its own usage statistics to Microsoft;
   `APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL=true` turns those off.

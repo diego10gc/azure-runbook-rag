@@ -3,6 +3,7 @@ import gzip
 import json
 import logging
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -182,21 +183,38 @@ def test_otlp_spans_arrive_by_the_time_the_app_has_stopped(client, sink, monkeyp
     assert service == "azure-runbook-rag"
 
 
-def test_azure_monitor_gets_one_request_and_its_dependencies(client, sink, monkeypatch):
-    url, received = sink
+@pytest.fixture
+def azure(monkeypatch):
+    """Point the Azure exporter at a URL, without the calls it makes to Microsoft about itself."""
     for own_telemetry in ("STATSBEAT_DISABLED_ALL", "SDKSTATS_DISABLED", "CONTROLPLANE_DISABLED"):
-        monkeypatch.setenv(f"APPLICATIONINSIGHTS_{own_telemetry}", "true")  # no calls to Microsoft from tests
-    monkeypatch.setenv(
+        monkeypatch.setenv(f"APPLICATIONINSIGHTS_{own_telemetry}", "true")
+    return lambda url: monkeypatch.setenv(
         "APPLICATIONINSIGHTS_CONNECTION_STRING",
         f"InstrumentationKey=00000000-0000-0000-0000-000000000001;IngestionEndpoint={url}/",
     )
+
+
+def test_azure_monitor_gets_one_request_and_its_dependencies(client, sink, azure, caplog):
+    url, received = sink
+    azure(url)
     with client() as c:
         c.post("/ask", json={"question": QUESTION})
     items = [i for path, body in received if "track" in path for i in json.loads(body)]
-    names = {(i["data"]["baseType"], i["data"]["baseData"]["name"]) for i in items}
-    assert names == {("RequestData", "POST /ask"), ("RemoteDependencyData", "rag.retrieve"),
-                     ("RemoteDependencyData", "rag.generate"), ("RemoteDependencyData", "rag.validate")}
+    items = [i for i in items if i["data"]["baseType"] != "MetricData"]  # the exporter adds one describing the service
+    names = sorted((i["data"]["baseType"], i["data"]["baseData"]["name"]) for i in items)
+    assert names == [("RemoteDependencyData", "rag.generate"), ("RemoteDependencyData", "rag.retrieve"),
+                     ("RemoteDependencyData", "rag.validate"), ("RequestData", "POST /ask")]
     assert len({i["tags"]["ai.operation.id"] for i in items}) == 1
+    assert {i["tags"]["ai.cloud.role"] for i in items} == {"azure-runbook-rag"}
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("azure") and r.levelno >= logging.ERROR] == []
+
+
+def test_azure_export_that_fails_leaves_nothing_on_disk(client, azure, tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    azure("http://127.0.0.1:9")
+    with client() as c:
+        assert c.post("/ask", json={"question": QUESTION}).status_code == 200
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
 
 
 def test_answers_keep_working_when_the_collector_is_down(client, monkeypatch):

@@ -34,6 +34,9 @@ def tracing_from_env() -> Tracing | None:
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
+        # Attributes passed here would win over the standard variables, so only fill the name in if nobody set it.
+        named = _is_set("OTEL_SERVICE_NAME") or "service.name=" in os.getenv("OTEL_RESOURCE_ATTRIBUTES", "")
+        provider = TracerProvider(resource=Resource.create({} if named else {"service.name": "azure-runbook-rag"}))
         exporters = []
         if otlp:
             from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -42,13 +45,11 @@ def tracing_from_env() -> Tracing | None:
         if azure:
             from azure.monitor.opentelemetry.exporter import AzureMonitorTraceExporter
 
-            exporters.append(AzureMonitorTraceExporter())
+            # No retry files: failed batches would pile up on a container disk and be sent again by a later run.
+            exporters.append(AzureMonitorTraceExporter(tracer_provider=provider, disable_offline_storage=True))
     except ImportError as e:
         raise RuntimeError(f'Trace export is configured but cannot be loaded ({e}). Run: pip install ".[otel]"') from e
 
-    # Attributes passed here would win over the standard variables, so only fill the name in if nobody set it.
-    named = _is_set("OTEL_SERVICE_NAME") or "service.name=" in os.getenv("OTEL_RESOURCE_ATTRIBUTES", "")
-    provider = TracerProvider(resource=Resource.create({} if named else {"service.name": "azure-runbook-rag"}))
     for exporter in exporters:
         provider.add_span_processor(BatchSpanProcessor(exporter))  # a background thread: requests never wait for it
     return Tracing(provider)
