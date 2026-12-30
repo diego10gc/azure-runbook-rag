@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir ".[otel]"
 COPY corpus ./corpus
 # Build the index at image build time. The embedding model is downloaded here, once, and kept in
 # the image, so a container that scales up from zero does not download it again.

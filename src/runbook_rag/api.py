@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import lru_cache
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -18,6 +18,7 @@ from .models import AskRequest, AskResponse, Retrieved
 from .observability import REQUEST_ID_HEADER, Metrics, Trace, configure_json_logging, new_request_id
 from .pipeline import RagPipeline
 from .rerank import get_reranker
+from .tracing import tracing_from_env
 
 log = logging.getLogger("runbook_rag")
 METRICS = Metrics()
@@ -54,7 +55,12 @@ async def lifespan(app: FastAPI):
     app.dependency_overrides.get(get_limiter, get_limiter)()  # and on an invalid limit
     if pipe.settings.answers and not pipe.settings.ask_api_key:
         log.warning("ask_unprotected", extra={"fields": {"hint": "set RAG_ASK_API_KEY before exposing /ask"}})
-    yield
+    app.state.tracing = tracing_from_env()
+    try:
+        yield
+    finally:
+        if app.state.tracing:
+            app.state.tracing.shutdown()
 
 
 app = FastAPI(
@@ -118,18 +124,26 @@ def ask(
     if wait is not None:
         METRICS.inc("rag_ask_rejected_total", reason="rate_limit")
         raise HTTPException(status_code=429, detail="Too many questions; retry later.", headers={"Retry-After": str(wait)})
-    trace = Trace(request.state.request_id)
-    try:
-        res = p.ask(req.question, top_k=req.top_k, trace=trace)
-    except Exception as e:  # surface provider errors as 502, not 500
-        METRICS.inc("rag_ask_errors_total", error=e.__class__.__name__)
-        log.error("ask_failed", extra={"fields": {
-            "request_id": trace.request_id, "error": e.__class__.__name__, "stages_ms": trace.stages}})
-        if e.__class__.__module__.startswith("anthropic"):
-            raise HTTPException(status_code=502, detail=f"LLM provider error: {e.__class__.__name__}") from e
-        raise
-    _record(res, trace)
+    tracing = getattr(request.app.state, "tracing", None)
+    trace = Trace(request.state.request_id, tracing)
+    with tracing.request("POST /ask", request.headers) if tracing else nullcontext():
+        trace.annotate({"rag.request_id": trace.request_id})
+        try:
+            res = p.ask(req.question, top_k=req.top_k, trace=trace)
+        except Exception as e:  # surface provider errors as 502, not 500
+            METRICS.inc("rag_ask_errors_total", error=e.__class__.__name__)
+            log.error("ask_failed", extra={"fields": {
+                "request_id": trace.request_id, "error": e.__class__.__name__, "stages_ms": trace.stages, **_trace_id(trace)}})
+            if e.__class__.__module__.startswith("anthropic"):
+                raise HTTPException(status_code=502, detail=f"LLM provider error: {e.__class__.__name__}") from e
+            raise
+        _record(res, trace)
     return res
+
+
+def _trace_id(trace: Trace) -> dict[str, str]:
+    """Links a log line to its exported trace; empty when nothing is exported."""
+    return {"trace_id": trace.tracing.trace_id()} if trace.tracing else {}
 
 
 def _record(res: AskResponse, trace: Trace) -> None:
@@ -141,6 +155,13 @@ def _record(res: AskResponse, trace: Trace) -> None:
         METRICS.inc("rag_invalid_citations_total", len(res.invalid_citations))
     METRICS.inc("rag_llm_tokens_total", res.usage.input_tokens, kind="input")
     METRICS.inc("rag_llm_tokens_total", res.usage.output_tokens, kind="output")
+    trace.annotate({
+        "rag.status": res.status,
+        "rag.abstained_by": res.abstained_by,
+        "rag.prompt_version": res.prompt_version,
+        "rag.invalid_citations": len(res.invalid_citations),
+        "rag.flagged_sources": len(res.flagged_sources),
+    })
     log.info("ask", extra={"fields": {
         "request_id": trace.request_id,
         "status": res.status,
@@ -154,4 +175,5 @@ def _record(res: AskResponse, trace: Trace) -> None:
         "output_tokens": res.usage.output_tokens,
         "latency_ms": res.latency_ms,
         "stages_ms": trace.stages,
+        **_trace_id(trace),
     }})
