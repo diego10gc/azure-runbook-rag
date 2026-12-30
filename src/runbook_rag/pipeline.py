@@ -57,6 +57,12 @@ class RagPipeline:
 
         with trace.span("generate"):
             gen = self.generator.generate(question, hits, pv)
+            trace.annotate({
+                "gen_ai.operation.name": "chat",
+                "gen_ai.request.model": self.generator.model,
+                "gen_ai.usage.input_tokens": gen.input_tokens,
+                "gen_ai.usage.output_tokens": gen.output_tokens,
+            })
         by_id = {h.chunk.id: h.chunk for h in hits}
 
         # Never trust citations blindly: drop ids that were not in the context.

@@ -42,7 +42,7 @@ flowchart LR
 | Generation | Claude with **structured output** (`status`, `answer`, `claims[]` each with `sources[]`), versioned prompts | Claim-level citations make grounding checkable |
 | Validation | Source ids the model cites that were not in the context are dropped and reported | Never trust citations blindly |
 | Injection guard | Retrieved text is escaped inside `<source>` tags, lines that look like injected instructions are stripped and their chunk ids returned as `flagged_sources`; prompt `v3` tells the model sources are data | A poisoned runbook should not be able to steer the answer (details below) |
-| Observability | Request id per call, per-stage timings (`retrieve`, `generate`, `validate`), one JSON log line per answer, Prometheus metrics at `/metrics` | Answers "why was this slow / why did it abstain / what did it cost" without reading code |
+| Observability | Request id per call, per-stage timings (`retrieve`, `generate`, `validate`), one JSON log line per answer, Prometheus metrics at `/metrics`, optional OpenTelemetry traces | Answers "why was this slow / why did it abstain / what did it cost" without reading code |
 
 ## Evaluation
 
@@ -403,6 +403,32 @@ The question text is deliberately not logged, since it can contain user data.
 ```
 (Sample from a local run with the fake generator; real `generate` times are dominated by the LLM call.)
 
+### Traces (OpenTelemetry)
+
+Off by default. Install the extra (`pip install ".[otel]"`; the Docker image has it) and set where traces go:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318              # any OTLP/HTTP collector: Jaeger, Grafana Tempo, ...
+APPLICATIONINSIGHTS_CONNECTION_STRING="InstrumentationKey=..."  # Azure Monitor; both can be on together
+```
+
+Each `/ask` becomes one trace: a server span `POST /ask` with a child span per stage (`rag.retrieve`, `rag.rerank`,
+`rag.generate`, `rag.validate`). The request span has the request id, status and abstention reason; `rag.generate` has the
+model and token counts under the OpenTelemetry `gen_ai.*` names. A `traceparent` header continues the caller's trace,
+and log lines gain a `trace_id`, so a log line leads to its trace.
+
+- **No question, answer or exception text is exported.** OpenTelemetry records exception messages by default, and a
+  provider error can quote the prompt, so only the error type is kept. A test sends a failing request and checks.
+- Spans are sent from a background thread, so a collector that is down does not fail or hold up answers. They are flushed
+  at shutdown; otherwise scaling to zero would lose the last ones.
+- An endpoint that is set without the packages installed stops the app at startup, instead of silently exporting nothing.
+- The Azure exporter is a beta package and also sends its own usage statistics to Microsoft;
+  `APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL=true` turns those off.
+
+Tested offline: the real OTLP and Azure Monitor exporters send to a local HTTP server, and the tests check what arrives.
+It has not been run against a live Application Insights resource. Overhead with the fake generator: median 0.14 ms per
+question (0.34 to 0.49 ms, 4,000 alternating pairs on one machine, 2026-12-30).
+
 ## Layout
 
 | Path | What |
@@ -417,6 +443,7 @@ The question text is deliberately not logged, since it can contain user data.
 | `src/runbook_rag/llm.py` | Claude structured-output generator behind a `Generator` protocol |
 | `src/runbook_rag/pipeline.py` | retrieve, (rerank), gate, generate, validate citations |
 | `src/runbook_rag/observability.py` | Request ids, stage timing, JSON log formatter, Prometheus-format metrics (no extra dependencies) |
+| `src/runbook_rag/tracing.py` | Optional OpenTelemetry export (OTLP, Azure Monitor) of the same request and stages |
 | `src/runbook_rag/access.py` | API key check and rate limiter for `/ask` |
 | `src/runbook_rag/api.py` | FastAPI app (OpenAPI docs at `/docs`) |
 | `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval, similarity-gate calibration |
@@ -440,8 +467,9 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 - `/ask` has one shared key, not user accounts, so one caller can use up the limit for everyone. The limit is
   counted in memory per process and restarts with it, so it slows spending but is not a hard budget. `/search` is not limited.
 - Metrics are kept in process memory: with several uvicorn workers each reports its own counters, and they reset
-  on restart. Stage timings are not exported as OpenTelemetry spans yet; the stage names are chosen to map 1:1
-  when an exporter (e.g. Azure Monitor) is added.
+  on restart. Traces are exported (see above), metrics are not.
+- Only `/ask` calls that reach the pipeline are traced. `/search` and requests turned away with 401, 422, 429 or 503 show up
+  in `/metrics` only. The Bicep template does not create an Application Insights resource yet.
 
 ## License
 

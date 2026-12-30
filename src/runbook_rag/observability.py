@@ -4,7 +4,7 @@
 - JsonFormatter: one JSON object per log line, so logs can be queried (e.g. in Log Analytics / KQL).
 - Metrics: in-process counters and histograms rendered in the Prometheus text format at /metrics.
 
-Deliberately small: the stage names map 1:1 to OpenTelemetry spans if an exporter is added later.
+Deliberately small. With a tracer (tracing.py) each stage is also an OpenTelemetry span; without one nothing changes.
 Metrics live in one process; with several uvicorn workers, each worker reports its own numbers.
 """
 from __future__ import annotations
@@ -15,8 +15,12 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, nullcontext
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .tracing import Tracing
 
 REQUEST_ID_HEADER = "X-Request-ID"
 _SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -33,17 +37,24 @@ def new_request_id(incoming: str | None = None) -> str:
 
 
 class Trace:
-    def __init__(self, request_id: str | None = None):
+    def __init__(self, request_id: str | None = None, tracing: Tracing | None = None):
         self.request_id = request_id or uuid.uuid4().hex
+        self.tracing = tracing
         self.stages: dict[str, float] = {}  # stage -> milliseconds
 
     @contextmanager
     def span(self, name: str) -> Iterator[None]:
         t0 = time.perf_counter()
         try:
-            yield
+            with self.tracing.span(f"rag.{name}") if self.tracing else nullcontext():
+                yield
         finally:
             self.stages[name] = round((time.perf_counter() - t0) * 1000, 3)
+
+    def annotate(self, attributes: Mapping[str, object]) -> None:
+        """Attributes for the exported span of the current stage or request. Never put question or answer text here."""
+        if self.tracing:
+            self.tracing.annotate(attributes)
 
 
 class JsonFormatter(logging.Formatter):
