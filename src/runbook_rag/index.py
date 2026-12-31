@@ -68,7 +68,7 @@ class HybridIndex:
         """mode: 'hybrid' (default), 'bm25' or 'dense' (the last two exist for ablation in the eval)."""
         if not self.chunks:
             return []
-        qv = self.embedder.embed([query])[0]
+        qv = self.embedder.embed_query(query)
         dense = self.vectors @ qv
         dense_order = np.argsort(-dense)[:candidates]
         bm = self.bm25.get_scores(tokenize(query))
