@@ -111,6 +111,7 @@ python -m evals.run_eval --retrieval-only --rerank fastembed --dataset evals/dat
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_dev_extra.jsonl  # harder, dev only
 python -m evals.rerank_sweep                     # free: reranker size x candidate count, picked on dev, scored on test
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_test2.jsonl --split test --rerank fastembed --rerank-candidates 10  # second held-out test
+python -m evals.embedder_sweep                   # free: other local embedding models, dev only (downloads about 1 GB)
 python -m evals.calibrate_gate                   # free: pick RAG_MIN_SIMILARITY on dev, score it on held-out sets
 ```
 
@@ -256,6 +257,43 @@ MRR difference, rerank minus hybrid: **-0.043, 95% CI -0.097 to +0.011**. At hit
   95.2% and 100% for `detail`.
 - Limits: the author (an LLM) also wrote the corpus and had seen the earlier questions; there are four questions per runbook,
   so they are not fully independent and the intervals may be too narrow; no multi-runbook or unanswerable questions.
+
+#### Does a different embedding model find more?
+
+`oblique` questions are where retrieval fails, and matching plain words to technical text is the embedding model's job. So
+`python -m evals.embedder_sweep` compares five alternatives with the current model. The rules were committed before
+anything was scored: pick the best MRR on the 66 dev questions; score that pick once on the second test set, and only if
+its dev gain has an interval above zero; change the default only if the gain holds there too.
+
+Dev, 2026-12-31 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52919133692)), hybrid, top-5.
+`+query` puts the search instruction from the model card in front of the question:
+
+| embedder | hit@1 | hit@5 | MRR | MRR vs current [95% CI] | oblique hit@1 / hit@5 (n=12) | search p50 |
+|---|---|---|---|---|---|---|
+| bge-small (current) | 71.2% | 92.4% | 0.785 | - | 25.0% / 75.0% | 7 ms |
+| bge-small +query | 72.7% | 92.4% | 0.797 | +0.012 [-0.001, +0.034] | 25.0% / 75.0% | 9 ms |
+| bge-base | 78.8% | 93.9% | 0.844 | +0.059 [+0.019, +0.107] | 33.3% / 75.0% | 25 ms |
+| bge-base +query | 77.3% | 95.5% | 0.831 | +0.046 [+0.005, +0.091] | 41.7% / 83.3% | 30 ms |
+| arctic-embed-s +query | 77.3% | 93.9% | 0.829 | +0.044 [-0.002, +0.093] | 41.7% / 75.0% | 8 ms |
+| **arctic-embed-m +query** | **81.8%** | **97.0%** | **0.872** | **+0.087 [+0.045, +0.136]** | 41.7% / 91.7% | 28 ms |
+
+Second held-out test, the pick only ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/52919452257)): **not confirmed**.
+
+| embedder (84 questions) | hit@1 | hit@5 | MRR | oblique hit@1 / hit@5 (n=21) |
+|---|---|---|---|---|
+| bge-small (current) | **71.4%** | **90.5%** | **0.788** | **33.3% / 66.7%** |
+| arctic-embed-m +query | 67.9% | 86.9% | 0.752 | 23.8% / 57.1% |
+
+MRR difference: **-0.036, 95% CI -0.096 to +0.019**. At hit@1 it fixed 4 questions and broke 7 (exact McNemar p = 0.55).
+
+- **The default stays bge-small**, and `oblique` questions are still the weak spot.
+- The dev result alone would have justified a switch to a model about six times larger. It was the best of five, which
+  flatters it, but its interval on dev does not even overlap the one on test.
+- This is the second time: the reranker also gained on dev (+0.065) and lost on this test set (-0.043). So the likelier problem is
+  the dev set. It mixes typo, multi-runbook and distractor questions in other proportions than this test set, and a gain
+  on it has not predicted a gain elsewhere. Fixing that comes before trying another retrieval change.
+- This test set has now been used for two decisions. The next confirmation needs new questions.
+- Memory use was not measured; the container limit is 1 GiB.
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
@@ -419,7 +457,7 @@ The question text is deliberately not logged, since it can contain user data.
 | `src/runbook_rag/observability.py` | Request ids, stage timing, JSON log formatter, Prometheus-format metrics (no extra dependencies) |
 | `src/runbook_rag/access.py` | API key check and rate limiter for `/ask` |
 | `src/runbook_rag/api.py` | FastAPI app (OpenAPI docs at `/docs`) |
-| `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval, similarity-gate calibration |
+| `evals/` | Dataset, LLM judge, eval runner, offline injection-guard eval, similarity-gate calibration, reranker and embedder sweeps |
 | `infra/` | Bicep for Azure Container Apps and the deployment guide |
 | `tests/` | Unit and API tests with a fake LLM (no network, no cost) |
 | `.github/workflows/ci.yml` | Lint + tests, free retrieval eval on every push, held-out and full evals on demand, Bicep build and image smoke test |
@@ -433,6 +471,7 @@ See [.env.example](.env.example). Defaults: `claude-opus-5-5` at `low` effort fo
 ## Limitations
 
 - The corpus is small and written for the demo; real runbooks are messier (tables, screenshots, stale steps).
+- Questions without technical vocabulary often miss: hit@5 was 66.7% on 21 of them. A larger embedding model did not fix it.
 - Key-fact matching is a substring check, so it can miss correct paraphrases.
 - The judge is itself an LLM; spot-check its "unsupported" verdicts (the results JSON stores its reasons).
 - The injection guard is pattern-based: it misses paraphrased and obfuscated attacks (see the table above) and its test cases are synthetic.
