@@ -104,7 +104,7 @@ change: a unit test pins its hash.
 
 ### Second dev set and its held-out twin
 
-Dev said the reranker gains +0.065 MRR; the second held-out test said -0.043 (both below). Part of the problem is that the two sets are
+Dev said the reranker gains +0.065 MRR; the second held-out test said -0.043 (both below). A likely part of the reason is that the two sets are
 different mixes of questions: dev has typo and two-runbook questions and no `symptom` ones, and covers some runbooks more than others.
 So 168 new **synthetic** questions were written in one sitting, two for every runbook and kind (`symptom`,
 `distractor`, `oblique`, `detail`), and a hash of the pair's id, not a person, sent one of each pair to dev and the other to test:
