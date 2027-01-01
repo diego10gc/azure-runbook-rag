@@ -102,6 +102,42 @@ The questions were written and committed before they were scored, and none was c
 harder on purpose, so these scores say nothing about how the service does on real questions. The test split did not
 change: a unit test pins its hash.
 
+### Second dev set and its held-out twin
+
+Dev said the reranker gains +0.065 MRR; the second held-out test said -0.043 (both below). Part of the problem is that the two sets are
+different mixes of questions: dev has typo and two-runbook questions and no `symptom` ones, and covers some runbooks more than others.
+So 168 new **synthetic** questions were written in one sitting, two for every runbook and kind (`symptom`,
+`distractor`, `oblique`, `detail`), and a hash of the pair's id, not a person, sent one of each pair to dev and the other to test:
+
+| file | n | use |
+|---|---|---|
+| `evals/dataset_dev2.jsonl` | 84 | tuning; scored in CI on every push |
+| `evals/dataset_test3.jsonl` | 84 | **not scored yet**; for one confirmation of a setting already picked on dev |
+
+Unit tests check the coin, the balance (one question per runbook and kind in each half), the overlap with every earlier question
+(under 50% of words) and the hash of both files.
+
+The check, committed before the dev half was scored with bge-small: run the reranker setting whose held-out result is known (MiniLM-L-6,
+10 candidates) on the new dev set. If dev2 is a better guide than the old dev questions, it should not show a clear gain,
+meaning a paired 95% interval for the MRR difference that lies above zero.
+
+Result, 2027-01-01 in CI ([run](https://github.com/diego10gc/azure-runbook-rag/actions/runs/53103120432), bge-small, top-5): **no gain, in line with the held-out test**.
+
+| question set | n | hybrid MRR | + rerank MRR | difference [95% CI] |
+|---|---|---|---|---|
+| old dev questions | 66 | 0.785 | 0.851 | +0.065 [+0.011, +0.124] |
+| second held-out test | 84 | 0.788 | 0.745 | -0.043 [-0.097, +0.011] |
+| **new dev set** | 84 | 0.750 | 0.736 | -0.014 [-0.071, +0.042] |
+
+At hit@1 the reranker fixed 4 of the new dev questions and broke 4. Hybrid hit@1 per kind: `symptom` 100%, `detail` 90.5%,
+`distractor` 47.6%, `oblique` 33.3% (n=21 each).
+
+- This is one check on one setting. A set too blunt to show any change would also have passed it, so it does not prove that
+  dev2 predicts held-out results. It does mean that tuning on it would not have picked this reranker setting for a gain.
+- The old +0.065 was also the best of six settings, which flatters it. How much came from that and how much from the question mix was not separated.
+- The `oblique` questions here lean on metaphors, so they are probably harder than what people on call type.
+- The same author (an LLM) wrote the corpus and all the question sets, so a gain confirmed on test3 would still be a gain on this author's wording.
+
 ```bash
 python -m evals.run_eval --retrieval-only        # free, no API key
 python -m evals.run_eval                         # full run with the judge
@@ -109,6 +145,7 @@ python -m evals.run_eval --prompts v1 v2         # compare prompt versions
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_hard.jsonl --split test
 python -m evals.run_eval --retrieval-only --rerank fastembed --dataset evals/dataset_hard.jsonl --split test  # adds a paired comparison
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_dev_extra.jsonl  # harder, dev only
+python -m evals.run_eval --retrieval-only --dataset evals/dataset_dev2.jsonl --split dev  # dev, same recipe as the held-out sets
 python -m evals.rerank_sweep                     # free: reranker size x candidate count, picked on dev, scored on test
 python -m evals.run_eval --retrieval-only --dataset evals/dataset_test2.jsonl --split test --rerank fastembed --rerank-candidates 10  # second held-out test
 python -m evals.calibrate_gate                   # free: pick RAG_MIN_SIMILARITY on dev, score it on held-out sets
@@ -256,27 +293,6 @@ MRR difference, rerank minus hybrid: **-0.043, 95% CI -0.097 to +0.011**. At hit
   95.2% and 100% for `detail`.
 - Limits: the author (an LLM) also wrote the corpus and had seen the earlier questions; there are four questions per runbook,
   so they are not fully independent and the intervals may be too narrow; no multi-runbook or unanswerable questions.
-
-#### A dev set that should predict held-out results
-
-Dev said the reranker gains +0.065 MRR; the held-out test said -0.043. Part of the problem is that the two sets are
-different mixes of questions: dev has typo and two-runbook questions and no `symptom` ones, and covers some runbooks more than others.
-So 168 new **synthetic** questions were written in one sitting, two for every runbook and kind (`symptom`,
-`distractor`, `oblique`, `detail`), and a hash of the pair's id, not a person, sent one of each pair to dev and the other to test:
-
-| file | n | use |
-|---|---|---|
-| `evals/dataset_dev2.jsonl` | 84 | tuning; scored in CI on every push |
-| `evals/dataset_test3.jsonl` | 84 | **not scored yet**; for one confirmation of a setting already picked on dev |
-
-Unit tests check the coin, the balance (one question per runbook and kind in each half), the overlap with every earlier question
-(under 50% of words) and the hash of both files.
-
-The check, written down before the dev half was scored: run the reranker setting whose held-out result is known (MiniLM-L-6,
-10 candidates) on the new dev set. If dev2 is a better guide than the old dev questions, it should not show a clear gain,
-meaning a paired 95% interval for the MRR difference that lies above zero.
-
-RESULT_DEV2
 
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
