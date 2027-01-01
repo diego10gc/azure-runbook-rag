@@ -257,6 +257,27 @@ MRR difference, rerank minus hybrid: **-0.043, 95% CI -0.097 to +0.011**. At hit
 - Limits: the author (an LLM) also wrote the corpus and had seen the earlier questions; there are four questions per runbook,
   so they are not fully independent and the intervals may be too narrow; no multi-runbook or unanswerable questions.
 
+#### A dev set that should predict held-out results
+
+Dev said the reranker gains +0.065 MRR; the held-out test said -0.043. Part of the problem is that the two sets are
+different mixes of questions: dev has typo and two-runbook questions and no `symptom` ones, and covers some runbooks more than others.
+So 168 new **synthetic** questions were written in one sitting, two for every runbook and kind (`symptom`,
+`distractor`, `oblique`, `detail`), and a hash of the pair's id, not a person, sent one of each pair to dev and the other to test:
+
+| file | n | use |
+|---|---|---|
+| `evals/dataset_dev2.jsonl` | 84 | tuning; scored in CI on every push |
+| `evals/dataset_test3.jsonl` | 84 | **not scored yet**; for one confirmation of a setting already picked on dev |
+
+Unit tests check the coin, the balance (one question per runbook and kind in each half), the overlap with every earlier question
+(under 50% of words) and the hash of both files.
+
+The check, written down before the dev half was scored: run the reranker setting whose held-out result is known (MiniLM-L-6,
+10 candidates) on the new dev set. If dev2 is a better guide than the old dev questions, it should not show a clear gain,
+meaning a paired 95% interval for the MRR difference that lies above zero.
+
+RESULT_DEV2
+
 Generation metrics (task success, groundedness, hallucination rate, abstention) are
 **pending the first full run with an API key** and will be added here; they are not estimated.
 

@@ -235,3 +235,48 @@ def test_the_second_test_set_is_frozen():
     rows = load_dataset(EVALS / "dataset_test2.jsonl")
     digest = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
     assert digest == "d31f5a05983a64d19ad266580dfac05e9984f781c9f97f2b0d223632333da8ec"
+
+
+def _pair_half(pair: str) -> str:
+    """Which question of a pair (a or b) goes to dev: the parity of a hash, so nobody picked it."""
+    return "ab"[int(hashlib.sha256(pair.encode()).hexdigest(), 16) % 2]
+
+
+def test_paired_dev_and_test_sets_are_the_two_halves_of_one_draw():
+    """Same recipe, same author, same day, split by a coin: a dev result should then predict a test result."""
+    dev, test = (load_dataset(EVALS / f"{f}.jsonl") for f in ("dataset_dev2", "dataset_test3"))
+    runbooks = {p.stem for p in CORPUS.glob("*.md")} - {"README"}
+    cells = Counter((d, k) for d in runbooks for k in ("symptom", "distractor", "oblique", "detail"))
+    for rows, split in ((dev, "dev"), (test, "test")):
+        assert all(r["split"] == split and r["synthetic"] is True and r["answerable"] for r in rows)
+        assert Counter((r["expected_docs"][0], r["kind"]) for r in rows if len(r["expected_docs"]) == 1) == cells
+        assert len(rows) == 84
+    for d, t in zip(dev, test, strict=True):
+        pair = d["id"][:-1]
+        assert t["id"][:-1] == pair and {d["id"][-1], t["id"][-1]} == {"a", "b"}
+        assert (d["kind"], d["expected_docs"]) == (t["kind"], t["expected_docs"])
+        assert d["id"][-1] == _pair_half(pair), pair
+
+
+def test_paired_sets_are_fresh_and_their_key_facts_are_in_the_runbook():
+    rows = [r for f in ("dataset_dev2", "dataset_test3") for r in load_dataset(EVALS / f"{f}.jsonl")]
+    older = ("dataset", "dataset_hard", "dataset_dev_extra", "dataset_test2")
+    seen = [r for f in older for r in load_dataset(EVALS / f"{f}.jsonl")]
+    assert not {r["id"] for r in rows} & {r["id"] for r in seen}
+    for i, r in enumerate(rows):
+        text = (CORPUS / f"{r['expected_docs'][0]}.md").read_text()
+        assert r["key_facts"] and all(fact_present(f, text) for f in r["key_facts"]), r["id"]
+        a = _words(r["question"])
+        for other in [*seen, *rows[:i]]:
+            b = _words(other["question"])
+            assert len(a & b) / len(a | b) < 0.5, (r["id"], other["id"])
+
+
+def test_the_paired_sets_are_frozen():
+    """Committed before either was scored. dataset_test3 stays unscored until a setting picked on dev needs confirming."""
+    digests = {f: hashlib.sha256(json.dumps(load_dataset(EVALS / f"{f}.jsonl"), sort_keys=True).encode()).hexdigest()
+               for f in ("dataset_dev2", "dataset_test3")}
+    assert digests == {
+        "dataset_dev2": "8834560601025e98b9420ba626284f3e0dda00ced13658501f16c8ce8253b1a8",
+        "dataset_test3": "13ab7f11207f6f7293c100d6ade31a9cac9492fcfa15f5f996da857c1b1d9e20",
+    }
