@@ -48,6 +48,11 @@ jobs:
       # Harder dev-only questions: room to tell retrieval settings apart. Never a reported test result.
       - run: python -m evals.run_eval --retrieval-only --dataset evals/dataset_dev_extra.jsonl | tee eval-dev-extra.txt
       - run: sed -n '/^### /,$p' eval-dev-extra.txt >> "$GITHUB_STEP_SUMMARY"
+      # Second dev set, same recipe as the held-out sets. Its unscored twin, dataset_test3.jsonl, is never run here.
+      - run: >-
+          python -m evals.run_eval --retrieval-only --dataset evals/dataset_dev2.jsonl --split dev
+          --rerank fastembed --rerank-candidates 10 | tee eval-dev2.txt
+      - run: sed -n '/^### /,$p' eval-dev2.txt >> "$GITHUB_STEP_SUMMARY"
       # Reranker size and candidate count: picked on all dev questions, the pick alone scored on hard test.
       - run: python -m evals.rerank_sweep | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
